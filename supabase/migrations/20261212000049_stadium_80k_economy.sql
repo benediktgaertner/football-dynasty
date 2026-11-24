@@ -163,7 +163,7 @@ declare
   v_anchor constant text := E'        perform public.fd_pay(f.home_club_id, ''stadium_running_cost''';
   v_cater constant text := E'        perform public.fd_pay(f.home_club_id, ''catering_income'', public.fd_scaled(public.fd_catering_income(v_res.attendance, v_price), case when f.comp_kind in (''champions_league'', ''europa_league'') then 1 else v_eco end), ''fx:'' || f.id || '':catering'',\n          ''Gastronomie · '' || v_slot.label, f.season_id);\n';
 begin
-  select pg_get_functiondef('public.fd_release_slot(uuid)'::regprocedure) into v_def;
+  select replace(pg_get_functiondef('public.fd_release_slot(uuid)'::regprocedure), E'\r\n', E'\n') into v_def;
   if position('fd_catering_income' in v_def) > 0 then return; end if;  -- bereits angewandt
   if position(v_old1 in v_def) = 0 or position(v_anchor in v_def) = 0 then raise exception 'Patch fd_release_slot fehlgeschlagen'; end if;
   v_new := replace(v_def, v_old1, v_new1);
@@ -178,7 +178,7 @@ declare
   v_old constant text := E'v_pool := case when r.is_home then r.att + r.capacity * 0.35 * r.reputation / 100\n                   else r.capacity * 0.30 * r.reputation / 100 + 800 end;';
   v_new constant text := E'v_pool := case when r.is_home then (case when r.att > 0 then r.att else r.capacity * 0.6 end) * 1.35\n                   else 800 + 0.32 * coalesce((select avg(fr.attendance) from public.fixtures hf join public.fixture_results fr on fr.fixture_id = hf.id\n                                                where hf.home_club_id = r.club_id and hf.season_id = v_slot.season_id and fr.attendance is not null), r.capacity * 0.6) end;';
 begin
-  select pg_get_functiondef('public.fd_slot_economy(uuid)'::regprocedure) into v_def;
+  select replace(pg_get_functiondef('public.fd_slot_economy(uuid)'::regprocedure), E'\r\n', E'\n') into v_def;
   if position(v_old in v_def) = 0 then
     if position('end) * 1.35' in v_def) > 0 then return; end if;
     raise exception 'Patch fd_slot_economy fehlgeschlagen';

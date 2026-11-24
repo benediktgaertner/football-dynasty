@@ -66,7 +66,7 @@ declare v_def text; v_new text;
   v_old constant text := E'jsonb_build_object(''key'', mp.key, ''label'', mp.label,';
   v_rep constant text := E'jsonb_build_object(''key'', mp.key, ''family'', mp.family, ''design'', cm.design, ''label'', mp.label,';
 begin
-  select pg_get_functiondef('public.merch_overview(uuid)'::regprocedure) into v_def;
+  select replace(pg_get_functiondef('public.merch_overview(uuid)'::regprocedure), E'\r\n', E'\n') into v_def;
   if position('''family'', mp.family' in v_def) > 0 then return; end if;
   if position(v_old in v_def) = 0 then raise exception 'Patch merch_overview fehlgeschlagen'; end if;
   v_new := replace(v_def, v_old, v_rep);
