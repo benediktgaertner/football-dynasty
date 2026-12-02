@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { fitnessLossWithFactor } from '@fd/shared';
+import { fitnessLossWithFactor, fitnessPerformanceMultiplier } from '@fd/shared';
 import { MatchEngine, TICKS_PER_HALF, TICK_SECONDS, TOTAL_TICKS, buildTestTeam, expectedGoals, replay, simulate } from '../src/index.js';
 
 const setup = (seed = 's1', h = 70, a = 70) => ({ seed, home: buildTestTeam(`h-${seed}`, h, { control: 'human' }), away: buildTestTeam(`a-${seed}`, a), homeAdvantage: 0.01 });
@@ -29,6 +29,22 @@ describe('Match Engine', () => {
       expect(p.fitnessEnd).toBeLessThanOrEqual(p.fitnessStart);
     }
     expect(r.stats.home.goals + r.stats.away.goals).toBe(r.score[0] + r.score[1]);
+  });
+
+  it('begrenzt den fitnessbedingten Stärkeverlust über ein ganzes Spiel auf zwölf Punkte', () => {
+    const match = setup('fitness-limit');
+    match.home.squad = match.home.squad.map((player) => ({
+      ...player,
+      fitness: 100,
+      attributes: { ...player.attributes, stamina: 1 },
+    }));
+    const engine = new MatchEngine(match);
+    engine.setAutopilot('home', false);
+    while (!engine.isFinished) engine.step();
+    for (const player of engine.teamView('home').players.filter((p) => p.onPitch)) {
+      const effective = Math.round(player.overall * fitnessPerformanceMultiplier(player.fitness));
+      expect(player.overall - effective).toBeLessThanOrEqual(12);
+    }
   });
 
   it('xG-Modell: näher und zentraler ist besser', () => {
@@ -75,8 +91,26 @@ describe('Match Engine', () => {
     }
     const t = e.teamView('home');
     expect(t.subsUsed).toBeLessThanOrEqual(5);
-    expect(t.subWindowsUsed).toBeLessThanOrEqual(3);
+    expect(t.subWindowsUsed).toBeLessThanOrEqual(5);
     expect(ok).toBeLessThanOrEqual(5);
+  });
+
+  it('erlaubt fünf einzelne Wechsel in fünf getrennten Wechselfenstern', () => {
+    const e = new MatchEngine(setup('five-windows'));
+    e.step();
+    const view = e.teamView('home');
+    const bench = view.players.filter((p) => !p.onPitch && p.main !== 'GK');
+    const field = view.players.filter((p) => p.onPitch && p.position !== 'GK');
+    for (let i = 0; i < 5; i++) {
+      const result = e.applyCommand('home', { kind: 'sub', outId: field[i]!.id, inId: bench[i]!.id });
+      expect(result).toEqual({ ok: true });
+      const deadline = e.tick + 3000;
+      while (e.teamView('home').subsUsed <= i && !e.isFinished && e.tick < deadline) e.step();
+      expect(e.teamView('home').subsUsed).toBe(i + 1);
+      expect(e.teamView('home').subWindowsUsed).toBe(i + 1);
+    }
+    const result = e.applyCommand('home', { kind: 'sub', outId: field[5]!.id, inId: bench[5]!.id });
+    expect(result.ok).toBe(false);
   });
 
   it('lehnt ungültige Befehle ab', () => {
