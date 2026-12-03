@@ -38,7 +38,7 @@ export function FriendliesTab({ worldId, myClubId }: { worldId: string; myClubId
       <Card>
         <h2 className="display text-2xl font-bold uppercase">Testspiel vereinbaren</h2>
         <p className="mt-1 text-sm text-cream-dim">
-          Live-Partie über 90 Minuten (3 Minuten Echtzeit) mit deiner aktuellen Taktik. Testspiele verändern weder Fitness noch Tabelle.
+          Live-Partie über 90 Minuten (rund 6 Minuten Echtzeit) mit deiner aktuellen Taktik. Testspiele verändern weder Fitness noch Tabelle.
           Ist der Gegner ein Mitspieler, kann er live mitsteuern – sonst übernimmt die Automatik.
         </p>
         {!matchServerUrl() && <p className="mt-2 text-sm text-danger">Hinweis: VITE_MATCH_SERVER_URL ist nicht gesetzt – Spiele können nicht gestartet werden.</p>}

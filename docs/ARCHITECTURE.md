@@ -117,8 +117,8 @@ KI-gegen-KI-Partien laufen mit **derselben Engine** ohne Echtzeittakt (so schnel
 
 ## Zeitmodell und Wiedergabe (Stand: durchgehende Partie)
 
-- **Bewegung:** 0,1 s je Tick, echte Physik (Spieler ca. 5–9 m/s, Pässe/Schüsse bis ca. 30 m/s). Wiedergabe mit 2-facher Geschwindigkeit (50 ms Echtzeit je Tick, 10 Bilder/s).
-- **Spieluhr:** 1,5 s Spielzeit je Tick ⇒ 3.600 Ticks = 90 Minuten = 180 s Echtzeit (90 s je Halbzeit, 3 s Halbzeitpause). Fitness, Einsatzminuten, Wechsel- und Automatikregeln laufen über die Spieluhr.
-- **Verdichtung:** Weil in 180 s nur ca. 6 Minuten echter Bewegung passen, ist die Partie verdichtet: Angriffe sind zielstrebiger, jede gezeigte Chance ist gefährlicher, kurze Ballstafetten zwischen den gezeigten Aktionen werden in der Passstatistik mitgezählt. Kalibrierung (100 Spiele): ca. 2,8 Tore, 8 Schüsse und 1,3 xG je Team, 26 % Remis.
+- **Bewegung:** 0,1 s je Tick, echte Physik (Spieler ca. 5–9 m/s, Pässe/Schüsse bis ca. 30 m/s). Wiedergabe in Echtzeit (100 ms je Tick, 10 Bilder/s); Tempo 2×/4× wählt der Manager (gegen die KI sofort, zwischen zwei Managern nur gemeinsam, langsamer sofort).
+- **Spieluhr:** 1,5 s Spielzeit je Tick ⇒ 3.600 Ticks = 90 Minuten = 360 s Echtzeit bei 1× (180 s je Halbzeit, 3 s Halbzeitpause). Fitness, Einsatzminuten, Wechsel- und Automatikregeln laufen über die Spieluhr.
+- **Verdichtung:** Weil in die Partie nur ca. 6 Minuten echter Bewegung passen, ist die Partie verdichtet: Angriffe sind zielstrebiger, jede gezeigte Chance ist gefährlicher, kurze Ballstafetten zwischen den gezeigten Aktionen werden in der Passstatistik mitgezählt. Kalibrierung (100 Spiele): ca. 2,8 Tore, 8 Schüsse und 1,3 xG je Team, 26 % Remis.
 - **Wiedergabe:** `apps/match-server/src/presenter.ts` spielt die komplette Partie ohne Sprünge ab; die Engine rechnet im Gleichschritt mit der Anzeige, Eingriffe wirken ab dem nächsten Tick, alle Clients erhalten denselben Bildstrom. Bei Neuaufstellungen (Anstoß, Standard, Wechsel) gibt es einen kurzen Schnitt.
 - **Headless-Spiele** (KI gegen KI, übersprungene Spiele) laufen in derselben Engine ohne Echtzeittakt.

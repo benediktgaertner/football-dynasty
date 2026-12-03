@@ -110,7 +110,7 @@ export const MAX_SALES_PER_WINDOW = 5;
 
 /** F1: Echtzeitdauer einer Live-Partie. */
 export const MATCH_VIRTUAL_MINUTES = 90;
-export const MATCH_REAL_SECONDS = 180;
+export const MATCH_REAL_SECONDS = 360;
 
 /** I6: Prämien 2. Bundesliga. */
 export const SECOND_TIER_MATCH_BONUS = { win: 0.5 * MILLION, draw: 0.25 * MILLION, loss: 0.1 * MILLION };

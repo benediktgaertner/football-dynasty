@@ -185,10 +185,13 @@ describe('Match Engine', () => {
   });
 
   it('Taktik wirkt: hohe Abwehrlinie + Pressing steht im Schnitt höher als tiefe Linie', () => {
-    const avgLine = (line: number) => {
+    // Mittel über mehrere Partien: eine einzelne Zufallsfolge streut stark (je Seed ≈ 1–9 m Unterschied)
+    const seeds = ['line', 'line-2', 'line-3', 'line-4', 'line-5', 'line-6'];
+    const avgLine = (line: number) => seeds.reduce((a, s) => a + avgLineSeed(line, s), 0) / seeds.length;
+    const avgLineSeed = (line: number, seed: string) => {
       const home = buildTestTeam('line', 70);
       for (const prof of Object.values(home.profiles)) prof.team_instructions = { ...prof.team_instructions, defensiveLine: line, pressingIntensity: line };
-      const e = new MatchEngine({ seed: 'line', home, away: buildTestTeam('opp', 70), homeAdvantage: 0 });
+      const e = new MatchEngine({ seed, home, away: buildTestTeam('opp', 70), homeAdvantage: 0 });
       const ids = new Set(home.squad.filter((p) => ['CB', 'LB', 'RB'].includes(p.main_position)).map((p) => p.id));
       let sum = 0, n = 0;
       for (let i = 0; i < 3500; i++) {

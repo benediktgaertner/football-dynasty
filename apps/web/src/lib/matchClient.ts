@@ -11,7 +11,19 @@ export interface Snapshot {
   ballKind?: 'ground' | 'lofted' | 'through' | 'cross' | 'shot' | 'set_piece' | null;
   /** Standard in Vorbereitung (Ecke, Freistoß mit Mauer, Elfmeter) */
   setPiece?: { kind: 'corner' | 'free_kick' | 'penalty'; side: Side; wall: string[] } | null;
+  /** Laufender Ballflug (Abspiel-/Ankunftstick, Start/Ziel in Platzmetern) – für die 3D-Darstellung */
+  flight?: FlightInfo | null;
+  /** Ballkontakte der letzten Ticks [tick, Spieler-ID, Art] */
+  touches?: Array<[number, string, TouchKind]>;
 }
+export type TouchKind = 'pass' | 'shot' | 'header' | 'cross' | 'throw' | 'control' | 'tackle' | 'intercept' | 'clear' | 'save' | 'catch' | 'parry' | 'block';
+export type FlightResult = 'ok' | 'lost' | 'offside' | 'goal' | 'save' | 'parry' | 'post' | 'wide' | 'block' | 'clear';
+export interface FlightInfo {
+  id: number; t0: number; t1: number; from: [number, number]; to: [number, number]; h: number;
+  kind: 'ground' | 'lofted' | 'through' | 'cross' | 'shot' | 'set_piece'; by: string | null; target: string | null; result?: FlightResult; part: 'foot' | 'head' | 'hand';
+}
+/** Wiedergabetempo der gemeinsamen Server-Uhr; votes = offene Beschleunigungswünsche, needed = Manager, die zustimmen müssen */
+export interface TempoState { value: number; votes: Partial<Record<Side, number>>; needed: Side[] }
 export interface MatchEvent { tick: number; minute: number; type: string; side: Side | null; playerId?: string; otherId?: string; text: string; xg?: number }
 export interface RosterPlayer { id: string; shirt: number; name: string; first_name?: string; position: string; overall: number; age?: number; region?: string }
 export interface RosterTeam { clubId: string; name: string; shortName: string; color: string; colorAlt: string; kit: { pattern: string; primary: string; secondary: string } | null; control: 'human' | 'ai'; players: RosterPlayer[] }
@@ -60,6 +72,8 @@ export interface MatchState {
   walkoutTotalMs: number;
   /** Gemeinsames Überspringen: wer schon zugestimmt hat / wer zustimmen muss */
   walkoutSkip: { votes: Array<'home' | 'away'>; needed: Array<'home' | 'away'> };
+  /** Wiedergabetempo (1×/2×/4×) */
+  tempo: TempoState;
 }
 
 /**
@@ -99,10 +113,12 @@ const STALE_AFTER_MS = 20000;
 const RESEND_WINDOW_MS = 20000;
 
 export class MatchClient {
-  state: MatchState = { connection: 'connecting', error: null, reconnect: null, recoveredAt: null, replaced: false, role: null, status: 'loading', skip: null, teams: null, events: [], view: null, latest: null, end: null, kind: null, stadium: null, walkoutEndsAt: null, walkoutStartedAt: null, walkoutTotalMs: 0, walkoutSkip: { votes: [], needed: [] } };
+  state: MatchState = { connection: 'connecting', error: null, reconnect: null, recoveredAt: null, replaced: false, role: null, status: 'loading', skip: null, teams: null, events: [], view: null, latest: null, end: null, kind: null, stadium: null, walkoutEndsAt: null, walkoutStartedAt: null, walkoutTotalMs: 0, walkoutSkip: { votes: [], needed: [] }, tempo: { value: 1, votes: {}, needed: [] } };
   private ws: WebSocket | null = null;
   private listeners = new Set<() => void>();
   private buffer: Array<{ at: number; s: Snapshot }> = [];
+  /** Längerer Bildverlauf (Tick-genau) für die 3D-Ansicht: Regie mit Vorlauf (Ausholbewegung vor dem Ballkontakt) */
+  readonly history: Array<{ at: number; s: Snapshot; scene: number }> = [];
   private nextId = 1;
   private pending = new Map<number, (r: { ok: boolean; error?: string }) => void>();
   /** gesendet, aber noch nicht bestätigt: wird nach einer Wiederverbindung mit derselben id erneut gesendet (Server dedupliziert) */
@@ -326,11 +342,14 @@ export class MatchClient {
         clearTimeout(this.initTimer);
         this.scene = m.scene ?? 0;
         this.buffer = [{ at: performance.now(), s: m.snapshot }];
+        this.history.length = 0;
+        this.history.push({ at: performance.now(), s: m.snapshot, scene: this.scene });
         // Ereignisse: der Server liefert ab eventsFrom nach – bereits Bekanntes bleibt unverändert (keine Duplikate, keine Lücke)
         const from = Number(m.eventsFrom ?? 0);
         const events = from > 0 && from <= this.state.events.length ? [...this.state.events.slice(0, from), ...m.events] : m.events;
         this.emit({ connection: 'open', error: null, reconnect: null, recoveredAt: reconnected ? Date.now() : this.state.recoveredAt, role: m.role, status: m.status, teams: m.teams, events, view: m.view, latest: m.snapshot, kind: m.kind, stadium: m.stadium ?? null,
-          ...this.walkoutFrom(m.status === 'waiting' ? Number(m.walkoutMs) : 0, Number(m.walkoutTotalMs ?? 0), m.skipVotes, m.skipNeeded) });
+          ...this.walkoutFrom(m.status === 'waiting' ? Number(m.walkoutMs) : 0, Number(m.walkoutTotalMs ?? 0), m.skipVotes, m.skipNeeded),
+          tempo: { value: Number(m.tempo ?? 1) || 1, votes: m.tempoVotes ?? {}, needed: Array.isArray(m.tempoNeeded) ? m.tempoNeeded : [] } });
         // Unbestätigte Befehle vor dem Abbruch: mit derselben id erneut senden (Server führt sie höchstens einmal aus)
         const now = Date.now();
         for (const [id, f] of [...this.inflight]) {
@@ -345,6 +364,8 @@ export class MatchClient {
         if (m.scene !== this.scene) { this.scene = m.scene; this.buffer = []; this.cutAt = performance.now(); }
         this.buffer.push({ at: performance.now(), s: m.s });
         if (this.buffer.length > 30) this.buffer.splice(0, this.buffer.length - 30);
+        this.history.push({ at: performance.now(), s: m.s, scene: m.scene });
+        if (this.history.length > 160) this.history.splice(0, this.history.length - 160);
         // Anzeige (Uhr/Score) nur bei Änderung neu rendern; Positionen zeichnet das Canvas selbst
         if (!this.state.latest || m.s.minute !== this.state.latest.minute || m.s.score[0] !== this.state.latest.score[0] || m.s.score[1] !== this.state.latest.score[1] || m.s.phase !== this.state.latest.phase || m.s.activeProfile.join() !== this.state.latest.activeProfile.join()) this.emit({ latest: m.s });
         else this.state.latest = m.s;
@@ -370,6 +391,9 @@ export class MatchClient {
       case 'skip':
         this.emit({ skip: { from: m.from, to: m.to, at: performance.now() } });
         break;
+      case 'tempo':
+        this.emit({ tempo: { value: Number(m.value) || 1, votes: m.votes ?? {}, needed: Array.isArray(m.needed) ? m.needed : [] } });
+        break;
       case 'ack': {
         const r = this.pending.get(m.id);
         this.pending.delete(m.id);
@@ -394,6 +418,8 @@ export class MatchClient {
   start(): void { this.sendRaw({ t: 'start' }); }
   /** Hymne überspringen (KI-Partie sofort, Multiplayer erst wenn alle Manager zustimmen) */
   skipWalkout(): void { this.sendRaw({ t: 'skip_walkout' }); }
+  /** Wiedergabetempo wünschen: gegen die KI sofort, zwischen zwei Managern Beschleunigen nur gemeinsam */
+  setTempo(value: 1 | 2 | 4): void { this.sendRaw({ t: 'tempo', value }); }
   /** Gemessene Länge der Heimhymne melden (nur Heim-Manager, falls noch nicht gespeichert) */
   reportAnthem(durationMs: number): void { this.sendRaw({ t: 'anthem', durationMs: Math.round(durationMs) }); }
 

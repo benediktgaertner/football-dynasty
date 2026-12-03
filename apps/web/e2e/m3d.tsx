@@ -1,0 +1,200 @@
+/**
+ * 3D-Prüfstand (nur Dev-Server): ?view=types (50 Typen), ?view=wing (Flügelangriff), ?view=match (Live-Match).
+ */
+import * as THREE from 'three';
+import { loadAssets } from '../src/match3d/assets';
+import { PLAYER_TYPES, keeperKits, teamKit } from '../src/match3d/appearance';
+import { buildPlayer } from '../src/match3d/playerModel';
+import { clipsForBuild } from '../src/match3d/animation';
+import { createElement, useState, useEffect } from 'react';
+import { createRoot } from 'react-dom/client';
+import { MatchView3D, type View3DHandle } from '../src/match3d/MatchView3D';
+import { localMatch } from './localMatch';
+import { WING_TEAMS, wingAttackSource } from './wingAttack';
+
+const q = new URLSearchParams(location.search);
+const view = q.get('view') ?? 'types';
+(window as unknown as Record<string, unknown>).__m3d = { ready: false };
+
+/**
+ * Nummerierte Übersicht der 50 Spielertypen: ?view=types&side=front|back&gk=0|1&kit=solid|stripes|hoops
+ * Jeder Typ in Ruhepose (Idle), eigene Kamera je Feld; Rückseite zeigt die Rückennummer = Typnummer.
+ * gk=1: Torwartvariante (eigenes Trikot, Handschuhe) mit der Torwart-Grundhaltung.
+ */
+async function types() {
+  const a = await loadAssets('/models/');
+  const W = Number(q.get('w') ?? 2000), H = Number(q.get('h') ?? 1250);
+  const renderer = new THREE.WebGLRenderer({ antialias: true, preserveDrawingBuffer: true });
+  renderer.setSize(W, H);
+  renderer.setPixelRatio(1);
+  renderer.shadowMap.enabled = true;
+  renderer.outputColorSpace = THREE.SRGBColorSpace;
+  renderer.toneMapping = THREE.ACESFilmicToneMapping;
+  document.getElementById('root')!.appendChild(renderer.domElement);
+  document.body.style.margin = '0';
+  const scene = new THREE.Scene();
+  scene.background = new THREE.Color('#2b3a2c');
+  scene.add(new THREE.HemisphereLight('#ffffff', '#3b4a2a', 1.5));
+  const sun = new THREE.DirectionalLight('#fff4e0', 2.4);
+  sun.position.set(-6, 14, 12);
+  scene.add(sun);
+  const pattern = q.get('kit') ?? 'solid';
+  const keeper = q.get('gk') === '1';
+  const back = q.get('side') === 'back';
+  const outfield = teamKit({ color: '#c8102e', colorAlt: '#ffffff', kit: { pattern, primary: '#c8102e', secondary: '#ffffff' } }, '#c8102e');
+  const [gkKit] = keeperKits(outfield, teamKit({ color: '#1f4fa0', colorAlt: '#f2f2f2', kit: null }, '#1f4fa0'));
+  const cols = 10, rows = 5, sx = 3;
+  const roots: THREE.Object3D[] = [];
+  const cw = W / cols, ch = H / rows;
+  const label = (i: number, text: string) => {
+    const d = document.createElement('div');
+    d.textContent = text;
+    d.style.cssText = `position:absolute;left:${(i % cols) * cw + 6}px;top:${Math.floor(i / cols) * ch + 4}px;color:#f3efe0;font:600 13px system-ui,sans-serif;text-shadow:0 1px 2px #000`;
+    document.body.appendChild(d);
+  };
+  for (let i = 0; i < 50; i++) {
+    const t = PLAYER_TYPES[i]!;
+    const p = buildPlayer(a, t, keeper ? gkKit! : outfield, { number: i + 1, keeper, gloves: keeper ? '#e9eef2' : undefined });
+    p.root.position.set((i % cols) * sx, 0, -Math.floor(i / cols) * sx);
+    p.root.rotation.y = back ? Math.PI : 0;
+    scene.add(p.root);
+    roots.push(p.root);
+    const set = clipsForBuild(a, t.build);
+    const clip = set.clips.get(keeper ? 'GK_Ready' : 'Idle') ?? set.clips.get('Idle');
+    if (clip) { const m = new THREE.AnimationMixer(p.root); m.clipAction(clip).play(); m.setTime(0.4 + (i % 7) * 0.13); }
+    const bm = a.meta.builds[t.build]!;
+    label(i, `${String(i + 1).padStart(2, '0')} · ${bm.name} · ≈ ${Math.round((bm.head[1] + 0.13) * t.height * 100)} cm`);
+  }
+  const cam = new THREE.PerspectiveCamera(24, cw / ch, 0.1, 200);
+  renderer.setScissorTest(true);
+  for (let i = 0; i < 50; i++) {
+    const cx = i % cols, cy = Math.floor(i / cols);
+    const px = cx * sx, pz = -cy * sx;
+    renderer.setViewport(cx * cw, H - (cy + 1) * ch, cw, ch);
+    renderer.setScissor(cx * cw, H - (cy + 1) * ch, cw, ch);
+    roots.forEach((r, j) => { r.visible = j === i; });
+    const d = 4.7;
+    cam.position.set(px + 0.8, 1.2, pz + d);
+    cam.lookAt(px, 0.86, pz);
+    renderer.render(scene, cam);
+  }
+  (window as unknown as Record<string, unknown>).__m3d = { ready: true };
+}
+
+async function clips() {
+  const a = await loadAssets('/models/');
+  const times = q.get('times')?.split(',').map(Number);
+  let names = (q.get('clips') ?? 'Idle,Walk,Jog_Forward,Run,Sprint,GK_Ready,Jockey,Shield,Kick_Soccerball,Kick_Soccerball_M,Soccer_Pass,Soccer_Pass_M,Goalkeeper_Diving_Save,Goalkeeper_Diving_Save_M,Volley,Strike_Foward_Jog').split(',');
+  if (times) names = names.flatMap((n) => times.map(() => n));
+  const at = q.get('at'); // Zeitpunkt in s, 'contact' oder Bruchteil 'f0.5'
+  const W = Number(q.get('w') ?? 1800), H = Number(q.get('h') ?? 700);
+  const renderer = new THREE.WebGLRenderer({ antialias: true, preserveDrawingBuffer: true });
+  renderer.setSize(W, H); renderer.setPixelRatio(1);
+  document.getElementById('root')!.appendChild(renderer.domElement);
+  const scene = new THREE.Scene();
+  scene.background = new THREE.Color('#9aa7b4');
+  scene.add(new THREE.HemisphereLight('#ffffff', '#3b4a2a', 1.4));
+  const sun = new THREE.DirectionalLight('#fff4e0', 2.2); sun.position.set(-6, 14, 10); scene.add(sun);
+  const grid = new THREE.GridHelper(40, 40, 0x445544, 0x667766); scene.add(grid);
+  const kit = teamKit({ color: '#1f5fa8', colorAlt: '#ffffff', kit: { pattern: 'solid', primary: '#1f5fa8', secondary: '#ffffff' } }, '#1f5fa8');
+  const cols = times ? times.length : Math.min(8, names.length), sx = 6;
+  const mixers: THREE.AnimationMixer[] = [];
+  names.forEach((n, i) => {
+    const t = PLAYER_TYPES[(i * 7) % 50]!;
+    const p = buildPlayer(a, t, kit, { number: i + 1 });
+    p.root.position.set((i % cols - (cols - 1) / 2) * sx, 0, -Math.floor(i / cols) * 3.5);
+    p.root.userData.cell = i;
+    const yaw = Number(q.get('yaw') ?? 0);
+    p.root.rotation.y = yaw;
+    scene.add(p.root);
+    const set = clipsForBuild(a, t.build);
+    const clip = set.clips.get(n);
+    if (!clip) { console.warn('fehlt', n); return; }
+    const mixer = new THREE.AnimationMixer(p.root);
+    const act = mixer.clipAction(clip);
+    act.play();
+    const meta = set.meta.get(n);
+    let time = 0;
+    if (times) time = times[i % times.length]! * clip.duration;
+    else if (at === 'contact') time = meta?.contacts?.[0]?.t ?? 0;
+    else if (at?.startsWith('f')) time = Number(at.slice(1)) * clip.duration;
+    else if (at) time = Number(at);
+    mixer.setTime(time);
+    mixers.push(mixer);
+    const label = document.createElement('div');
+    label.textContent = n + ' ' + time.toFixed(2) + 's';
+    label.style.cssText = `position:absolute;left:${((i % cols) + 0.03) * W / cols}px;top:${Math.floor(i / cols) * (H / Math.ceil(names.length / cols)) + 4}px;color:#111;font:12px sans-serif;background:rgba(255,255,255,.6);padding:1px 3px`;
+    document.body.appendChild(label);
+  });
+  const rows = Math.ceil(names.length / cols);
+  const cw = W / cols, ch = H / rows;
+  const cam = new THREE.PerspectiveCamera(28, cw / ch, 0.1, 200);
+  const side = q.get('side');
+  const anim = q.get('anim') === '1';
+  const clock = new THREE.Clock();
+  renderer.setScissorTest(true);
+  const loop = () => {
+    if (anim) { const dt = clock.getDelta(); mixers.forEach((m) => m.update(dt)); }
+    names.forEach((_, i) => {
+      const cx = (i % cols), cy = Math.floor(i / cols);
+      const px = (cx - (cols - 1) / 2) * sx, pz = -cy * 3.5;
+      renderer.setViewport(cx * cw, H - (cy + 1) * ch, cw, ch);
+      renderer.setScissor(cx * cw, H - (cy + 1) * ch, cw, ch);
+      const d = 4.6;
+      if (side === 'front') cam.position.set(px, 1.3, pz + d);
+      else if (side === 'side') cam.position.set(px + d, 1.3, pz);
+      else cam.position.set(px + d * 0.7, 1.8, pz + d * 0.7);
+      cam.lookAt(px, 0.85, pz);
+      renderer.render(scene, cam);
+    });
+    if (anim) requestAnimationFrame(loop);
+  };
+  loop();
+  (window as unknown as Record<string, unknown>).__m3d = { ready: true };
+}
+
+/** Live-Match mit lokaler Engine: ?view=match&seed=…&start=<tick>&tempo=1&cam=tv&slow=1 */
+function matchView() {
+  const lm = localMatch(q.get('seed') ?? 'm3d-1', { start: Number(q.get('start') ?? 0), tempo: Number(q.get('tempo') ?? 1) });
+  const handle: { current: View3DHandle | null } = { current: null };
+  if (q.get('paused') === '1') lm.source.paused = true;
+  (window as unknown as Record<string, unknown>).__m3d = { ready: true, handle, engine: lm.engine, source: lm.source, lm };
+  const W = Number(q.get('w') ?? 1280), H = Number(q.get('h') ?? 720);
+  function App() {
+    const [, force] = useState(0);
+    useEffect(() => { const t = setInterval(() => force((x) => x + 1), 500); return () => clearInterval(t); }, []);
+    const st = handle.current?.stats;
+    return createElement('div', { style: { position: 'relative', width: W, height: H } },
+      createElement(MatchView3D, { source: lm.source, teams: lm.teams, homeColor: lm.teams.home.color, awayColor: lm.teams.away.color, handle,
+        slow: Number(q.get('slow') ?? 1), camera: (q.get('cam') ?? 'tv') as 'tv' }),
+      q.get('hud') === '0' ? null : createElement('div', { 'data-testid': 'hud', style: { position: 'absolute', left: 8, top: 8, color: '#fff', font: '12px monospace', background: 'rgba(0,0,0,.45)', padding: '2px 6px' } },
+        st ? `tick ${st.tick.toFixed(1)} · ${st.fps} fps · ${st.players} Spieler · ${st.drawCalls} Draws · ${Math.round(st.triangles / 1000)}k Dreiecke · ${st.tps} Ticks/s` : '…'));
+  }
+  createRoot(document.getElementById('root')!).render(createElement(App));
+}
+
+/** Flügelangriff (Szenario): ?view=wing&tempo=1|0.25&loop=1&cam=tv|high|behind&hud=1 */
+function wingView() {
+  const src = wingAttackSource({ tempo: Number(q.get('tempo') ?? 1), loop: q.get('loop') !== '0' });
+  if (q.get('all') === '1') { src.paused = true; src.showAll(); }
+  const handle: { current: View3DHandle | null } = { current: null };
+  (window as unknown as Record<string, unknown>).__m3d = { ready: true, handle, source: src };
+  const W = Number(q.get('w') ?? 1280), H = Number(q.get('h') ?? 720);
+  function App() {
+    const [, force] = useState(0);
+    useEffect(() => { const t = setInterval(() => force((x) => x + 1), 250); return () => clearInterval(t); }, []);
+    const st = handle.current?.stats;
+    const tick = st ? Math.max(0, st.tick - src.offset) : 0;
+    return createElement('div', { style: { position: 'relative', width: W, height: H } },
+      createElement(MatchView3D, { source: src, teams: WING_TEAMS, homeColor: WING_TEAMS.home.color, awayColor: WING_TEAMS.away.color, handle,
+        camera: (q.get('cam') ?? 'tv') as 'tv' }),
+      q.get('hud') === '0' ? null : createElement('div', { 'data-testid': 'hud', style: { position: 'absolute', left: 8, top: 8, color: '#fff', font: '13px monospace', background: 'rgba(0,0,0,.5)', padding: '3px 8px' } },
+        `Flügelangriff · ${(tick / 10).toFixed(1)} s · Tempo ${src.tempo}×${st ? ` · ${st.fps} fps` : ''}`));
+  }
+  createRoot(document.getElementById('root')!).render(createElement(App));
+}
+
+if (view === 'types') void types();
+if (view === 'wing') wingView();
+if (view === 'match') matchView();
+if (view === 'clips') void clips();

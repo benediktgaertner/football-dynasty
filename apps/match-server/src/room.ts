@@ -1,5 +1,5 @@
 import type { WebSocket } from 'ws';
-import { MatchEngine, TOTAL_TICKS, MATCH_REAL_SECONDS, replay, type CommandRecord, type MatchCommand, type Side } from '@fd/engine';
+import { MatchEngine, TOTAL_TICKS, MATCH_REAL_SECONDS, MATCH_TEMPOS, replay, type CommandRecord, type MatchCommand, type Side } from '@fd/engine';
 import { Presenter } from './presenter.js';
 import type { Backend } from './backend.js';
 import { toEngineSetup, type DbSetup } from './setup.js';
@@ -59,6 +59,13 @@ export class MatchRoom {
   private anthemPending = false;
   /** Zustimmungen zum gemeinsamen Überspringen (Seiten mit Manager) */
   private skipVotes = new Set<Side>();
+  /**
+   * Wiedergabetempo der gemeinsamen Server-Uhr (1 = Echtzeit). Gegen die KI entscheidet der Manager allein,
+   * zwischen zwei anwesenden Managern wird nur beschleunigt, wenn beide zustimmen; verlangsamen darf jeder.
+   * Ablauf und Zufall der Partie bleiben unverändert – nur die Echtzeit je Tick ändert sich.
+   */
+  private tempo = 1;
+  private tempoVotes = new Map<Side, number>();
   /** Seit wann ist die Seite ohne verbundenen Manager (für die Karenzzeit vor der Automatik) */
   private offlineSince: Partial<Record<Side, number>> = {};
   private lastAutopilotCheck = 0;
@@ -148,6 +155,29 @@ export class MatchRoom {
     this.broadcast(this.walkoutInfo());
   }
 
+  private tempoInfo() {
+    return { t: 'tempo', value: this.tempo, votes: Object.fromEntries(this.tempoVotes), needed: this.skipNeeded() };
+  }
+
+  /** Tempowunsch eines Managers (siehe tempo) */
+  handleTempo(c: Client, value: number): void {
+    if (c.role === 'spectator') return this.send(c, { t: 'error', message: 'Zuschauer können das Tempo nicht ändern.' });
+    if (this.status === 'finished' || this.status === 'failed' || !(MATCH_TEMPOS as readonly number[]).includes(value)) return;
+    if (value <= this.tempo) { this.tempo = value; this.tempoVotes.clear(); } else { this.tempoVotes.set(c.role, value); this.settleTempo(); }
+    this.broadcast(this.tempoInfo());
+  }
+
+  /** Beschleunigen, sobald alle anwesenden Manager mindestens dieses Tempo wollen */
+  private settleTempo(): boolean {
+    if (this.tempoVotes.size === 0) return false;
+    const needed = this.skipNeeded();
+    const want = Math.min(...needed.map((s) => this.tempoVotes.get(s) ?? 0));
+    if (needed.length === 0 || want <= this.tempo) return false;
+    this.tempo = want;
+    this.tempoVotes.clear();
+    return true;
+  }
+
   private managerOnline(side: Side): boolean {
     for (const c of this.clients) if (c.role === side && c.ws.readyState === 1) return true;
     return false;
@@ -207,7 +237,7 @@ export class MatchRoom {
 
   private step(): void {
     const now = Date.now();
-    const dt = Math.min(500, now - this.lastLoop) * this.speed;
+    const dt = Math.min(500, now - this.lastLoop) * this.speed * this.tempo;
     this.lastLoop = now;
     const p = this.presenter!;
     for (const m of p.advance(dt)) {
@@ -316,6 +346,7 @@ export class MatchRoom {
       walkoutTotalMs: this.walkoutUntil > 0 ? this.walkoutTotal / this.speed : 0,
       skipVotes: [...this.skipVotes],
       skipNeeded: this.walkoutUntil > 0 ? this.skipNeeded() : [],
+      tempo: this.tempo, tempoVotes: Object.fromEntries(this.tempoVotes), tempoNeeded: this.skipNeeded(),
       fixtureId: this.fixtureId,
       kind: this.db.kind,
       stadium: this.db.stadium ?? null,
@@ -340,6 +371,8 @@ export class MatchRoom {
       if (needed.every((s) => this.skipVotes.has(s))) this.begin(); else this.broadcast(this.walkoutInfo());
     }
     if (this.status === 'running') this.updateAutopilot();
+    // Tempo: wartet ein Wunsch nur noch auf den gegangenen Manager, gilt er jetzt; alle sehen, wer noch zustimmen muss
+    if (this.tempoVotes.size > 0) { this.settleTempo(); this.broadcast(this.tempoInfo()); }
   }
 
   handleStart(c: Client): void {

@@ -1,0 +1,422 @@
+{
+ "version": 1,
+ "headJoint": [
+  -0.0,
+  1.59929,
+  -0.0152
+ ],
+ "builds": [
+  {
+   "id": 0,
+   "name": "athletisch",
+   "hipJoint": 0.97523,
+   "hips": [
+    -0.0,
+    1.04275,
+    0.01554
+   ],
+   "head": [
+    -0.0,
+    1.59929,
+    -0.0152
+   ],
+   "tris": 5360,
+   "regions": {
+    "soleTop": 0.014,
+    "bootTop": 0.1223,
+    "sockTop": 0.4565,
+    "sockBand": 0.4115,
+    "shortsHem": 0.7401,
+    "waist": 0.9702,
+    "collar": 1.4781,
+    "sleeve": 0.2769,
+    "wrist": 0.7013,
+    "shoulderX": 0.1516,
+    "shoulderY": 1.4406
+   }
+  },
+  {
+   "id": 1,
+   "name": "schlaksig",
+   "hipJoint": 1.03739,
+   "hips": [
+    -0.0,
+    1.1049,
+    0.01554
+   ],
+   "head": [
+    -0.0,
+    1.67258,
+    -0.0152
+   ],
+   "tris": 5360,
+   "regions": {
+    "soleTop": 0.014,
+    "bootTop": 0.1223,
+    "sockTop": 0.4876,
+    "sockBand": 0.4426,
+    "shortsHem": 0.7858,
+    "waist": 1.0324,
+    "collar": 1.5495,
+    "sleeve": 0.2756,
+    "wrist": 0.7218,
+    "shoulderX": 0.144,
+    "shoulderY": 1.5107
+   }
+  },
+  {
+   "id": 2,
+   "name": "kompakt",
+   "hipJoint": 0.9042,
+   "hips": [
+    -0.0,
+    0.97171,
+    0.01554
+   ],
+   "head": [
+    -0.0,
+    1.506,
+    -0.0152
+   ],
+   "tris": 5360,
+   "regions": {
+    "soleTop": 0.014,
+    "bootTop": 0.1223,
+    "sockTop": 0.421,
+    "sockBand": 0.376,
+    "shortsHem": 0.6878,
+    "waist": 0.8992,
+    "collar": 1.3887,
+    "sleeve": 0.2767,
+    "wrist": 0.6793,
+    "shoulderX": 0.1577,
+    "shoulderY": 1.3537
+   }
+  },
+  {
+   "id": 3,
+   "name": "hüne",
+   "hipJoint": 1.01963,
+   "hips": [
+    -0.0,
+    1.08715,
+    0.01554
+   ],
+   "head": [
+    -0.0,
+    1.67708,
+    -0.0152
+   ],
+   "tris": 5360,
+   "regions": {
+    "soleTop": 0.014,
+    "bootTop": 0.1223,
+    "sockTop": 0.4787,
+    "sockBand": 0.4337,
+    "shortsHem": 0.7727,
+    "waist": 1.0146,
+    "collar": 1.5501,
+    "sleeve": 0.2971,
+    "wrist": 0.739,
+    "shoulderX": 0.1668,
+    "shoulderY": 1.5089
+   }
+  },
+  {
+   "id": 4,
+   "name": "wendig",
+   "hipJoint": 0.93083,
+   "hips": [
+    -0.0,
+    0.99835,
+    0.01554
+   ],
+   "head": [
+    -0.0,
+    1.5215,
+    -0.0152
+   ],
+   "tris": 5360,
+   "regions": {
+    "soleTop": 0.014,
+    "bootTop": 0.1223,
+    "sockTop": 0.4343,
+    "sockBand": 0.3893,
+    "shortsHem": 0.7074,
+    "waist": 0.9258,
+    "collar": 1.4061,
+    "sleeve": 0.2616,
+    "wrist": 0.6641,
+    "shoulderX": 0.1425,
+    "shoulderY": 1.3723
+   }
+  },
+  {
+   "id": 5,
+   "name": "kraftpaket",
+   "hipJoint": 0.95747,
+   "hips": [
+    -0.0,
+    1.02499,
+    0.01554
+   ],
+   "head": [
+    -0.0,
+    1.58154,
+    -0.0152
+   ],
+   "tris": 5360,
+   "regions": {
+    "soleTop": 0.014,
+    "bootTop": 0.1223,
+    "sockTop": 0.4476,
+    "sockBand": 0.4026,
+    "shortsHem": 0.727,
+    "waist": 0.9525,
+    "collar": 1.4604,
+    "sleeve": 0.289,
+    "wrist": 0.7135,
+    "shoulderX": 0.1638,
+    "shoulderY": 1.4229
+   }
+  },
+  {
+   "id": 6,
+   "name": "kräftig",
+   "hipJoint": 0.94859,
+   "hips": [
+    -0.0,
+    1.01611,
+    0.01554
+   ],
+   "head": [
+    -0.0,
+    1.58379,
+    -0.0152
+   ],
+   "tris": 5360,
+   "regions": {
+    "soleTop": 0.014,
+    "bootTop": 0.1223,
+    "sockTop": 0.4432,
+    "sockBand": 0.3982,
+    "shortsHem": 0.7205,
+    "waist": 0.9436,
+    "collar": 1.4607,
+    "sleeve": 0.2817,
+    "wrist": 0.7018,
+    "shoulderX": 0.1577,
+    "shoulderY": 1.4219
+   }
+  },
+  {
+   "id": 7,
+   "name": "lang",
+   "hipJoint": 1.01075,
+   "hips": [
+    -0.0,
+    1.07827,
+    0.01554
+   ],
+   "head": [
+    -0.0,
+    1.67934,
+    -0.0152
+   ],
+   "tris": 5360,
+   "regions": {
+    "soleTop": 0.014,
+    "bootTop": 0.1223,
+    "sockTop": 0.4743,
+    "sockBand": 0.4293,
+    "shortsHem": 0.7662,
+    "waist": 1.0057,
+    "collar": 1.5505,
+    "sleeve": 0.2844,
+    "wrist": 0.735,
+    "shoulderX": 0.1516,
+    "shoulderY": 1.508
+   }
+  }
+ ],
+ "heads": [
+  {
+   "id": 0,
+   "name": "oval",
+   "tris": 1200
+  },
+  {
+   "id": 1,
+   "name": "breit",
+   "tris": 1200
+  },
+  {
+   "id": 2,
+   "name": "schmal",
+   "tris": 1200
+  },
+  {
+   "id": 3,
+   "name": "kantig",
+   "tris": 1200
+  }
+ ],
+ "hair": [
+  {
+   "id": 0,
+   "name": "Glatze",
+   "scalp": 0.0,
+   "mesh": false,
+   "tris": 0
+  },
+  {
+   "id": 1,
+   "name": "Rasiert",
+   "scalp": 0.85,
+   "mesh": false,
+   "tris": 0
+  },
+  {
+   "id": 2,
+   "name": "Kurz",
+   "scalp": 1.0,
+   "mesh": true,
+   "tris": 600
+  },
+  {
+   "id": 3,
+   "name": "Tolle",
+   "scalp": 1.0,
+   "mesh": true,
+   "tris": 600
+  },
+  {
+   "id": 4,
+   "name": "Seitenscheitel",
+   "scalp": 1.0,
+   "mesh": true,
+   "tris": 600
+  },
+  {
+   "id": 5,
+   "name": "Mittellang",
+   "scalp": 1.0,
+   "mesh": true,
+   "tris": 600
+  },
+  {
+   "id": 6,
+   "name": "Afro",
+   "scalp": 1.0,
+   "mesh": true,
+   "tris": 598
+  },
+  {
+   "id": 7,
+   "name": "Dutt",
+   "scalp": 1.0,
+   "mesh": true,
+   "tris": 600
+  },
+  {
+   "id": 8,
+   "name": "Zopf",
+   "scalp": 1.0,
+   "mesh": true,
+   "tris": 600
+  },
+  {
+   "id": 9,
+   "name": "Lang",
+   "scalp": 1.0,
+   "mesh": true,
+   "tris": 600
+  },
+  {
+   "id": 10,
+   "name": "Irokese",
+   "scalp": 0.55,
+   "mesh": true,
+   "tris": 600
+  },
+  {
+   "id": 11,
+   "name": "Locken",
+   "scalp": 1.0,
+   "mesh": true,
+   "tris": 898
+  },
+  {
+   "id": 12,
+   "name": "Dreadlocks",
+   "scalp": 1.0,
+   "mesh": true,
+   "tris": 900
+  },
+  {
+   "id": 13,
+   "name": "Flattop",
+   "scalp": 0.9,
+   "mesh": true,
+   "tris": 600
+  },
+  {
+   "id": 14,
+   "name": "Stachelig",
+   "scalp": 1.0,
+   "mesh": true,
+   "tris": 899
+  },
+  {
+   "id": 15,
+   "name": "Geheimratsecken",
+   "scalp": 0.8,
+   "mesh": true,
+   "tris": 600
+  }
+ ],
+ "beards": [
+  {
+   "id": 0,
+   "name": "Ohne",
+   "stubble": 0.0,
+   "mesh": false
+  },
+  {
+   "id": 1,
+   "name": "Stoppeln",
+   "stubble": 0.7,
+   "mesh": false
+  },
+  {
+   "id": 2,
+   "name": "Dreitage",
+   "stubble": 1.0,
+   "mesh": false
+  },
+  {
+   "id": 3,
+   "name": "Vollbart",
+   "stubble": 1.0,
+   "mesh": true
+  },
+  {
+   "id": 4,
+   "name": "Kinnbart",
+   "stubble": 0.35,
+   "mesh": true
+  },
+  {
+   "id": 5,
+   "name": "Schnauzer",
+   "stubble": 0.3,
+   "mesh": true
+  },
+  {
+   "id": 6,
+   "name": "Langer Bart",
+   "stubble": 1.0,
+   "mesh": true
+  }
+ ]
+}

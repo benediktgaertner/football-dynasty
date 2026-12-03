@@ -28,6 +28,9 @@ import {
   type MatchResult,
   type MatchSetup,
   type StartingLineup,
+  type FlightInfo,
+  type FlightResult,
+  type TouchKind,
   type PlayerMatchStats,
   type ProfileInput,
   type Side,
@@ -57,6 +60,8 @@ const BASE_HOME_ADVANTAGE = 0.02;
 const Q_DUEL = 7;      // Zweikampf/Dribbling: Logit je Punkt Unterschied = 1/Q_DUEL
 const Q_PASS = 50;     // Passqualität gegen Abwehrqualität des Gegners
 const Q_SHOT = 0.032;  // Abschluss gegen Torwart: Torwahrscheinlichkeit × e^(Q_SHOT · Unterschied)
+/** Paraden: < 0,32 zur Ecke (wie bisher), bis PARRY_LOOSE ins Feld (zweiter Ball), sonst festgehalten */
+const PARRY_LOOSE = 0.44;
 /** Bewegungen laufen in echter Fußballzeit: Weg je Tick = Geschwindigkeit × 0,1 s. */
 const VIS = TICK_SECONDS;
 /** Dauer-Faktor für Ballbehandlung, Laufwege und Reaktionen (in Ticks) */
@@ -109,6 +114,9 @@ export interface AiDiagnostics {
   throughBallsCompleted: number;
   takeOns: number;
   takeOnsWon: number;
+  /** Abpraller nach Paraden ins Feld / davon vom Angreifer erlaufen */
+  secondBalls: number;
+  secondBallsWon: number;
   crosses: number;
   shields: number;
   blocks: number;
@@ -179,7 +187,7 @@ const CARD_SCALE = 0.72;
 const sigmoid = (x: number) => 1 / (1 + Math.exp(-x));
 
 function emptyDiag(): AiDiagnostics {
-  return { decisions: 0, shotZone: 0, shotZoneShots: 0, shotZoneBackPasses: 0, throughBalls: 0, throughBallsCompleted: 0, takeOns: 0, takeOnsWon: 0, crosses: 0, shields: 0, blocks: 0, gkDist: 0, gkDistWon: 0, gkShort: 0, gkThrow: 0, gkLong: 0, gkLongWon: 0 };
+  return { decisions: 0, shotZone: 0, shotZoneShots: 0, shotZoneBackPasses: 0, throughBalls: 0, throughBallsCompleted: 0, takeOns: 0, takeOnsWon: 0, secondBalls: 0, secondBallsWon: 0, crosses: 0, shields: 0, blocks: 0, gkDist: 0, gkDistWon: 0, gkShort: 0, gkThrow: 0, gkLong: 0, gkLongWon: 0 };
 }
 
 function emptyTeamStats(): TeamMatchStats {
@@ -208,6 +216,10 @@ export class MatchEngine {
   private carrier: LivePlayer | null = null;
   private holdTicks = 0;
   private flight: Flight | null = null;
+  /** Darstellungsdaten des laufenden Flugs und letzte Ballkontakte (kein Einfluss auf den Ablauf) */
+  private flightInfo: FlightInfo | null = null;
+  private flightSeq = 0;
+  private touchLog: Array<[number, string, TouchKind]> = [];
   /** Ballposition in Feldkoordinaten (Heimrahmen) */
   private bx = L / 2;
   private by = W / 2;
@@ -860,7 +872,7 @@ export class MatchEngine {
     this.chase = null;
   }
 
-  private giveBall(p: LivePlayer, hold = 2, force = false): void {
+  private giveBall(p: LivePlayer, hold = 2, force = false, how: TouchKind = 'control'): void {
     // Liegt der Ball nicht beim Spieler, läuft er hin (kein Versetzen des Balls)
     const [bu0, bv0] = this.ballFor(p.side);
     if (!force && dist(p.u, p.v, bu0, bv0) > 3) {
@@ -871,7 +883,7 @@ export class MatchEngine {
       }
       this.carrier = null;
       this.flight = null;
-      this.chase = { player: p, then: () => this.giveBall(p, hold, true), until: this.tick + sec(5) };
+      this.chase = { player: p, then: () => this.giveBall(p, hold, true, how), until: this.tick + sec(5) };
       return;
     }
     if (this.possession !== p.side) {
@@ -881,10 +893,35 @@ export class MatchEngine {
     p.run = null;
     this.chase = null;
     this.possession = p.side;
+    if (this.carrier !== p) this.touch(p, how);
     this.carrier = p;
     this.holdTicks = hold;
     this.flight = null;
     this.setBallFrom(p.side, p.u, p.v);
+  }
+
+  /** Ballkontakt für die Darstellung merken (gleicher Spieler im selben Tick nur einmal) */
+  private touch(p: LivePlayer | null | undefined, kind: TouchKind): void {
+    if (!p) return;
+    const last = this.touchLog[this.touchLog.length - 1];
+    if (last && last[0] === this.tick && last[1] === p.input.id && (kind === 'control' || last[2] === kind)) return;
+    this.touchLog.push([this.tick, p.input.id, kind]);
+    if (this.touchLog.length > 12) this.touchLog.shift();
+  }
+
+  /** Flug starten und für die Darstellung beschreiben (Platzkoordinaten, Start-/Ankunftstick, vorgesehener Ausgang) */
+  private launch(f: Flight, by: LivePlayer | null, meta: { kick: TouchKind; target?: LivePlayer | null; result?: FlightResult }): void {
+    this.flight = f;
+    const side = this.possession;
+    const x = (u: number) => round1(side === 'home' ? u : L - u);
+    const y = (v: number) => round1(side === 'home' ? v : W - v);
+    this.flightInfo = {
+      id: ++this.flightSeq, t0: this.tick, t1: this.tick + f.total,
+      from: [x(f.fromU), y(f.fromV)], to: [x(f.toU), y(f.toV)], h: round1(f.height ?? 0), kind: f.kind ?? 'ground',
+      by: by?.input.id ?? null, target: meta.target?.input.id ?? null, result: meta.result,
+      part: meta.kick === 'header' ? 'head' : meta.kick === 'throw' || meta.kick === 'parry' ? 'hand' : 'foot',
+    };
+    this.touch(by, meta.kick);
   }
 
   /** Spielunterbrechung mit Neustart nach kurzer Pause (ermöglicht Wechsel = Wechselfenster) */
@@ -1169,7 +1206,7 @@ export class MatchEngine {
       // Gegner stellt zu: kein Raumgewinn, im letzten Drittel droht Ballverlust
       if (c.u > 70 && this.rng.next() < 0.1 * blocked) {
         const { op } = this.nearestOpponent(c);
-        if (op) { op.stats.tacklesWon++; this.giveBall(op, Math.round(2 * TS)); return; }
+        if (op) { op.stats.tacklesWon++; this.giveBall(op, Math.round(2 * TS), false, 'tackle'); return; }
       }
       this.setBallFrom(c.side, c.u, c.v);
       return;
@@ -1219,7 +1256,7 @@ export class MatchEngine {
     if (this.rng.next() < foulP) { this.foul(op, c, cu, cv, { danger, aggr, desperation, lastMan, chasing }); return; }
     if (this.rng.next() < pWin) {
       op.stats.tacklesWon++;
-      this.giveBall(op, Math.round(2 * TS));
+      this.giveBall(op, Math.round(2 * TS), false, 'tackle');
     } else {
       // Gewonnenes Duell: der Angreifer setzt sich ab, der Verteidiger braucht Zeit zum Nachsetzen
       op.beatenUntil = this.tick + Math.round(14 * TS);
@@ -1684,7 +1721,7 @@ export class MatchEngine {
     const total = Math.max(3, Math.round(d / (ballSpeed * VIS)));
     const fromU = c.u, fromV = c.v;
     this.carrier = null;
-    this.flight = {
+    this.launch({
       fromU, fromV, toU, toV, ticks: total, total, height: opt.lofted ? Math.min(9, d / 5) : opt.gk === 'throw' ? 1.6 : d > 30 ? 1.5 : 0, kind: opt.lofted ? 'lofted' : recv.u > c.u + 12 ? 'through' : 'ground',
       resolve: () => {
         if (offside) {
@@ -1712,7 +1749,7 @@ export class MatchEngine {
             const rp = this.nearestOpponent(recv);
             if (!opt.finish && rp.op && rp.d < 2.2) {
               const miss = (0.16 * (1 - this.skill(recv, 'dribbling') / 99) + (opt.lofted ? 0.05 : 0)) * (1.3 - this.skill(recv, 'mentality') / 99 * 0.6) * clamp(Math.exp((this.skill(rp.op, 'defending') - this.skill(recv, 'dribbling')) / 22), 0.4, 2.5);
-              if (this.rng.next() < miss) { rp.op.stats.interceptions++; this.giveBall(rp.op, Math.round(4 * TS)); return; }
+              if (this.rng.next() < miss) { rp.op.stats.interceptions++; this.giveBall(rp.op, Math.round(4 * TS), false, 'intercept'); return; }
             }
             this.giveBall(recv, this.holdFor(t));
             if (opt.finish) { this.holdTicks = Math.round(1 * TS); this.shoot(recv, t, expectedGoals(recv.u, recv.v) * 1.1, this.nearestOpponent(recv).d, false); return; }
@@ -1732,9 +1769,9 @@ export class MatchEngine {
           return;
         }
         const interceptor = this.nearestToPoint(OTHER[t.side], L - (fromU + toU) / 2 - (toU - fromU) * 0.25, W - (fromV + toV) / 2);
-        if (interceptor) { interceptor.stats.interceptions++; this.giveBall(interceptor, Math.round(6 * TS)); }
+        if (interceptor) { interceptor.stats.interceptions++; this.giveBall(interceptor, Math.round(6 * TS), false, 'intercept'); }
       },
-    };
+    }, c, { kick: opt.gk === 'throw' ? 'throw' : 'pass', target: recv, result: offside ? 'offside' : success ? 'ok' : 'lost' });
   }
 
   private wallPass: { receiver: LivePlayer; giverId: string; at: number } | null = null;
@@ -1784,10 +1821,11 @@ export class MatchEngine {
           const fromU = c.u, fromV = c.v;
           this.carrier = null;
           const ticks = Math.max(2, Math.round(dist(fromU, fromV, bu, bv) / (power * VIS)));
-          this.flight = { fromU, fromV, toU: bu, toV: bv, ticks, total: ticks, height: 0.4, kind: 'shot', resolve: () => {
+          this.launch({ fromU, fromV, toU: bu, toV: bv, ticks, total: ticks, height: 0.4, kind: 'shot', resolve: () => {
+            this.touch(bl, 'block');
             if (this.rng.next() < 0.35) { this.corner(t); return; }
             bl.stats.interceptions++; this.giveBall(bl, Math.round(3 * TS));
-          } };
+          } }, c, { kick: header ? 'header' : 'shot', target: bl, result: 'block' });
           return;
         }
       }
@@ -1839,8 +1877,10 @@ export class MatchEngine {
         t.stats.shotsOnTarget++; c.stats.shotsOnTarget++;
         if (gk) gk.stats.saves++;
         this.log({ type: 'save', side: t.side, playerId: c.input.id, otherId: gk?.input.id, xg: round2(xg), text: `${name} schießt – ${gk?.input.name ?? 'Abwehr'} pariert!` });
-        if (r2 < 0.32) { this.corner(t); return; }
-        if (gk) { this.giveBall(gk, sec(4)); return; }
+        if (r2 < 0.32) { this.touch(gk, 'parry'); this.corner(t); return; }
+        // Abpraller ins Feld (statt Festhalten): Kampf um den zweiten Ball – Ecken bleiben unverändert
+        if (r2 < PARRY_LOOSE && gk) { this.touch(gk, 'parry'); this.parryLoose(gk, t, dt, tu, tv); return; }
+        if (gk) { this.touch(gk, 'save'); this.giveBall(gk, sec(4)); return; }
         this.stoppage(sec(2), () => this.kickoff(dt.side));
         return;
       }
@@ -1852,7 +1892,37 @@ export class MatchEngine {
     const d = dist(c.u, c.v, tu, tv);
     const ticks = Math.max(2, Math.round(d / (power * VIS)));
     this.carrier = null;
-    this.flight = { fromU: c.u, fromV: c.v, toU: tu, toV: tv, ticks, total: ticks, height: h, kind: 'shot', resolve: outcome };
+    this.launch({ fromU: c.u, fromV: c.v, toU: tu, toV: tv, ticks, total: ticks, height: h, kind: 'shot', resolve: outcome }, c,
+      { kick: header ? 'header' : 'shot', target: gk, result: goal ? 'goal' : onTarget ? (r2 < 0.32 || (r2 < PARRY_LOOSE && gk) ? 'parry' : 'save') : wood ? 'post' : 'wide' });
+  }
+
+  /**
+   * Parade ins Feld: der Torwart kann den Ball nicht festhalten, er springt seitlich vor das Tor.
+   * Wer zuerst am Ball ist (Laufweg, Tempo, Antizipation), entscheidet: Nachschuss oder Klärung.
+   */
+  private parryLoose(gk: LivePlayer, t: TeamState, dt: TeamState, fromU: number, fromV: number): void {
+    const sideV = fromV >= GOAL_V ? 1 : -1;
+    const su = L - 5 - this.rng.next() * 6;
+    const sv = clamp(GOAL_V + sideV * (4 + this.rng.next() * 7), 3, W - 3);
+    const ticks = Math.max(3, Math.round(dist(fromU, fromV, su, sv) / (9 * VIS)));
+    this.carrier = null;
+    this.launch({ fromU, fromV, toU: su, toV: sv, ticks, total: ticks, height: 0.8, kind: 'ground', resolve: () => {
+      const att = this.nearestToPoint(t.side, su, sv);
+      const def = this.nearestToPoint(dt.side, L - su, W - sv);
+      // Ankunftszeit (Torwart liegt noch am Boden: Aufstehen kostet Zeit)
+      const arrive = (p: LivePlayer | null, u: number, v: number) => (p ? (dist(p.u, p.v, u, v) + (p.slotPos === 'GK' ? 4 : 0)) / this.speed(p) : 99);
+      const ta = arrive(att, su, sv), td = arrive(def, L - su, W - sv);
+      const read = att && def ? (this.skill(att, 'gameIntelligence') - this.skill(def, 'gameIntelligence')) / 80 : 0;
+      this.diagnostics[t.side].secondBalls++;
+      if (att && this.rng.next() < sigmoid((td - ta) / 0.3 + read - 0.3)) {
+        this.diagnostics[t.side].secondBallsWon++;
+        // Nachschuss: direkt, sobald der Angreifer am Ball ist
+        this.whenReached(att, () => { this.setBallFrom(t.side, att.u, att.v); this.shoot(att, t, expectedGoals(att.u, att.v), 2.2, false); });
+        return;
+      }
+      if (def) this.giveBall(def, Math.round(2 * TS), false, def.slotPos === 'GK' ? 'catch' : 'clear');
+      else this.goalKick(dt.side);
+    } }, gk, { kick: 'parry' });
   }
 
   private cross(c: LivePlayer, t: TeamState): void {
@@ -1868,7 +1938,7 @@ export class MatchEngine {
     const aim = target?.run?.kind === 'box' ? [target.run.u, target.run.v] : [L - 9, GOAL_V + this.rng.normal(0, 4)];
     const cd = dist(fromU, fromV, aim[0]!, aim[1]!);
     const ct = Math.max(5, Math.round(cd / ((crossLow ? 18 : 14) * VIS)));
-    this.flight = {
+    this.launch({
       fromU, fromV, toU: aim[0]!, toV: aim[1]!, ticks: ct, total: ct, height: crossLow ? 0.6 : 5, kind: 'cross',
       resolve: () => {
         const gk = this.keeper(dt);
@@ -1876,10 +1946,10 @@ export class MatchEngine {
         if (!target || this.rng.next() > 0.35 + quality * 0.4 + (t.adv.boxPresence - 2) * 0.06 - (box.length === 0 ? 1 : 0)) {
           if (this.rng.next() < 0.25) { this.corner(t); return; }
           const clr = defenders[0] ?? this.onPitch(dt.side)[0];
-          if (clr) this.giveBall(clr, Math.round(2 * TS));
+          if (clr) this.giveBall(clr, Math.round(2 * TS), false, 'clear');
           return;
         }
-        if (gk && this.rng.next() < claimP) { this.giveBall(gk, Math.round(3 * TS)); return; }
+        if (gk && this.rng.next() < claimP) { this.giveBall(gk, Math.round(3 * TS), false, 'catch'); return; }
         const marker = [...defenders].sort((a, b) => dist(L - a.u, W - a.v, target.u, target.v) - dist(L - b.u, W - b.v, target.u, target.v))[0];
         const attH = this.skill(target, crossLow ? 'shooting' : 'heading') * 0.7 + this.skill(target, 'physical') * 0.3;
         const defH = marker ? this.skill(marker, 'heading') * 0.6 + this.skill(marker, 'defending') * 0.4 : 20;
@@ -1890,10 +1960,10 @@ export class MatchEngine {
           this.setBallFrom(t.side, target.u, target.v);
           this.shoot(target, t, expectedGoals(target.u, target.v, !crossLow) * 0.95, 2.5, !crossLow);
         } else {
-          if (marker) { marker.stats.interceptions++; this.giveBall(marker, Math.round(2 * TS)); }
+          if (marker) { marker.stats.interceptions++; this.giveBall(marker, Math.round(2 * TS), false, 'clear'); }
         }
       },
-    };
+    }, c, { kick: 'cross', target: target ?? null });
   }
 
   private corner(t: TeamState): void {
@@ -1912,15 +1982,15 @@ export class MatchEngine {
       const routine = t.input.settings.corner_routine;
       const dt = this.teams[OTHER[t.side]];
       // Ball fliegt sichtbar von der Eckfahne zum Ziel, die Entscheidung fällt bei der Ankunft
-      const kick = (tu: number, tv: number, height: number, then: () => void) => {
+      const kick = (tu: number, tv: number, height: number, then: () => void, target: LivePlayer | null = null, result: FlightResult = 'ok') => {
         const d = dist(taker.u, taker.v, tu, tv);
         const ticks = Math.max(6, Math.round(d / ((height > 2 ? 15 : 19) * VIS)));
         this.carrier = null;
-        this.flight = { fromU: taker.u, fromV: taker.v, toU: tu, toV: tv, ticks, total: ticks, height, kind: 'set_piece', resolve: then };
+        this.launch({ fromU: taker.u, fromV: taker.v, toU: tu, toV: tv, ticks, total: ticks, height, kind: 'set_piece', resolve: then }, taker, { kick: height > 2 ? 'cross' : 'pass', target, result });
       };
       if (routine === 'short') {
         const near = this.nearestToPoint(t.side, L - 8, taker.v < 10 ? 8 : W - 8);
-        if (near && near !== taker) kick(near.u, near.v, 0, () => this.giveBall(near, Math.round(2 * TS)));
+        if (near && near !== taker) kick(near.u, near.v, 0, () => this.giveBall(near, Math.round(2 * TS)), near);
         else this.giveBall(taker, Math.round(2 * TS));
         return;
       }
@@ -1940,11 +2010,11 @@ export class MatchEngine {
           this.lastPasser = { id: taker.input.id, tick: this.tick };
           this.setBallFrom(t.side, header.u, header.v);
           this.shoot(header, t, expectedGoals(header.u, header.v, true) * 0.85, 1.4, true);
-        });
+        }, header);
       } else {
         const gk = this.keeper(dt);
         const clr = this.rng.next() < 0.3 && gk ? gk : this.nearestToPoint(dt.side, 8, GOAL_V);
-        if (clr) { const [cu, cv] = this.posIn(clr, t.side); kick(cu, cv, 6, () => this.giveBall(clr, Math.round(2 * TS))); }
+        if (clr) { const [cu, cv] = this.posIn(clr, t.side); kick(cu, cv, 6, () => this.giveBall(clr, Math.round(2 * TS), false, clr === gk ? 'catch' : 'clear'), clr, 'clear'); }
         else this.kickoff(dt.side);
       }
     }, sp);
@@ -2059,6 +2129,8 @@ export class MatchEngine {
       activeProfile: [this.teams.home.profile, this.teams.away.profile],
       ballKind: this.flight?.kind ?? null,
       setPiece: this.deadBall && this.setPiece ? { kind: this.setPiece.kind, side: this.setPiece.side, wall: this.setPiece.wall.map((p) => p.input.id) } : null,
+      flight: this.flight ? this.flightInfo : null,
+      touches: this.touchLog.filter((t) => t[0] > this.tick - 6),
     };
   }
 

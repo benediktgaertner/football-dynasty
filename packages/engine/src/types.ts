@@ -4,11 +4,12 @@ import type { AdvancedOptions, Position, TacticalProfileName, TeamInstructions }
 export const PITCH_LENGTH = 105;
 export const PITCH_WIDTH = 68;
 /**
- * Zeitmodell (Wunsch: komplette Partie sehen, Bewegungen 2-fach, ca. 90 s je Halbzeit):
+ * Zeitmodell (komplette Partie sehen, natürliches Bewegungstempo, ca. 3 min je Halbzeit):
  * 1. Bewegung: jeder Tick ist 0,1 s Bewegungszeit (TICK_SECONDS). Laufen, Pässe, Schüsse folgen
- *    echter Physik und werden mit PLAYBACK_SPEED = 2 abgespielt (50 ms Echtzeit je Tick).
+ *    echter Physik und werden mit PLAYBACK_SPEED = 1 abgespielt (100 ms Echtzeit je Tick).
+ *    Der Server kann die Wiedergabe beschleunigen (Tempo 2×/4×, gegen Menschen nur mit Zustimmung beider).
  * 2. Spieluhr: läuft schneller als die Bewegung – CLOCK_SECONDS_PER_TICK = 1,5 s Spielzeit je Tick.
- *    3.600 Ticks = 90 Spielminuten = 180 s Echtzeit (90 s je Halbzeit). Fitness, Einsatzminuten
+ *    3.600 Ticks = 90 Spielminuten = 360 s Echtzeit (180 s je Halbzeit). Fitness, Einsatzminuten
  *    und alle minutenbasierten Regeln laufen über die Spieluhr.
  * 3. Wiedergabe: durchgehend, ohne Szenensprünge. Der Server ist autoritativ und rechnet im Gleichschritt.
  */
@@ -16,8 +17,10 @@ export const TICK_SECONDS = 0.1;
 export const CLOCK_SECONDS_PER_TICK = 1.5;
 export const TICKS_PER_HALF = 1800;
 export const TOTAL_TICKS = TICKS_PER_HALF * 2;
-export const PLAYBACK_SPEED = 2;
-export const MATCH_REAL_SECONDS = 180;
+export const PLAYBACK_SPEED = 1;
+export const MATCH_REAL_SECONDS = 360;
+/** Erlaubte Wiedergabe-Beschleunigungen (Server-Uhr, für alle Clients gleich) */
+export const MATCH_TEMPOS = [1, 2, 4] as const;
 /** Echtzeit je Tick während der Wiedergabe */
 export const PLAYBACK_MS_PER_TICK = (TICK_SECONDS * 1000) / PLAYBACK_SPEED;
 
@@ -162,6 +165,36 @@ export interface Snapshot {
   ballKind?: 'ground' | 'lofted' | 'through' | 'cross' | 'shot' | 'set_piece' | null;
   /** Standard in Vorbereitung (Ecke, Freistoß mit Mauer, Elfmeter) */
   setPiece?: { kind: 'corner' | 'free_kick' | 'penalty'; side: 'home' | 'away'; wall: string[] } | null;
+  /** Laufender Ballflug (3D-Darstellung): Abspiel- und Ankunftstick, Start/Ziel in Platzkoordinaten */
+  flight?: FlightInfo | null;
+  /** Ballkontakte der letzten Ticks [tick, Spieler-ID, Art] – Client entfernt Doppelte */
+  touches?: Array<[number, string, TouchKind]>;
+}
+
+/** Art eines Ballkontakts (Abspiel oder Annahme/Abwehr) */
+export type TouchKind =
+  | 'pass' | 'shot' | 'header' | 'cross' | 'throw'          // Ball verlässt den Spieler (Beginn eines Flugs)
+  | 'control' | 'tackle' | 'intercept' | 'clear'           // Feldspieler übernimmt/klärt
+  | 'save' | 'catch' | 'parry' | 'block';                  // Torwart/Blocker
+
+/** Ausgang eines Flugs, soweit er beim Abspiel feststeht (Schüsse, Pässe) – nur Darstellung */
+export type FlightResult = 'ok' | 'lost' | 'offside' | 'goal' | 'save' | 'parry' | 'post' | 'wide' | 'block' | 'clear';
+
+export interface FlightInfo {
+  id: number;
+  t0: number;
+  t1: number;
+  from: [number, number];
+  to: [number, number];
+  /** Scheitelhöhe (m) */
+  h: number;
+  kind: 'ground' | 'lofted' | 'through' | 'cross' | 'shot' | 'set_piece';
+  by: string | null;
+  /** vorgesehener Empfänger bzw. Torwart/Blocker */
+  target: string | null;
+  result?: FlightResult;
+  /** Körperteil beim Abspiel */
+  part: 'foot' | 'head' | 'hand';
 }
 
 /** Startelf mit Formation (Feldkoordinaten 0–100, wie in den Taktikprofilen) */

@@ -1,0 +1,461 @@
+/**
+ * Bewegungsregie der 3D-Spieler. Positionen kommen vom Server (Zeitleiste); die Regie wählt daraus
+ * Laufzyklen (im Gleichtakt überblendet, Abspieltempo = echte Geschwindigkeit ⇒ kein Rutschen) und
+ * plant Aktionen so, dass der Kontaktzeitpunkt des Clips exakt auf den Kontakt-Tick des Servers fällt.
+ * Auswahl der Aktion nach Ballhöhe, Tempo, Körperausrichtung, starkem Fuß, Druck und Situation.
+ */
+import * as THREE from 'three';
+import type { FlightInfo, Side } from '../lib/matchClient';
+import type { Assets } from './assets';
+import { clipsForBuild } from './animation';
+import { clipInfoForBuild, rootAt, type ActionInfo, type BuildClipInfo } from './clipInfo';
+import type { PlayerInstance } from './playerModel';
+import { hashId } from './appearance';
+import { LEAD_TICKS, TICK_S, type Timeline, type Touch } from './timeline';
+import { PL, PW } from './stadium';
+
+/** längste Ausholbewegung vor dem Kontakt (s) – muss in den Vorlauf passen */
+const MAX_LEAD = (LEAD_TICKS - 1.5) * TICK_S;
+const FADE_IN = 0.14;
+const FADE_OUT = 0.32;
+
+export interface Scheduled {
+  key: string;
+  clip: string;
+  info: ActionInfo;
+  /** Tick, zu dem der Clip bei clipStart beginnt */
+  startTick: number;
+  clipStart: number;
+  contactTick: number;
+  /** Blickrichtung während der Aktion */
+  yaw: number;
+  /** vorhergesagter Kontaktpunkt (Platz x, y, Höhe) */
+  contact: [number, number, number];
+  kind: string;
+  flightId: number | null;
+}
+
+export interface PlayerCtl {
+  id: string;
+  side: Side;
+  keeper: boolean;
+  inst: PlayerInstance;
+  scale: number;
+  info: BuildClipInfo;
+  mixer: THREE.AnimationMixer;
+  acts: Map<string, THREE.AnimationAction>;
+  foot: 'R' | 'L';
+  pos: [number, number];
+  vel: [number, number];
+  speed: number;
+  yaw: number;
+  phase: number;
+  visible: boolean;
+  scheduled: Scheduled[];
+  offset: [number, number];
+  holding: boolean;
+  lastT: number;
+  /** aktuell wirksame Aktion (für den Ball) */
+  active: Scheduled | null;
+  activeW: number;
+}
+
+const LOOPS_FWD: Array<[string, number]> = [['Walk', 1.126], ['Jog_Forward', 2.632], ['Run', 4.618], ['Sprint', 5.807]];
+
+function ang(a: number): number { while (a > Math.PI) a -= 2 * Math.PI; while (a < -Math.PI) a += 2 * Math.PI; return a; }
+const yawTo = (dx: number, dy: number) => Math.atan2(dx, dy);
+const smooth = (x: number) => (x <= 0 ? 0 : x >= 1 ? 1 : x * x * (3 - 2 * x));
+
+export class Director {
+  readonly players = new Map<string, PlayerCtl>();
+  private byFlightStart = new Map<number, Scheduled>();
+  private byFlightEnd = new Map<number, { s: Scheduled; known: number }>();
+  private scheduledKeys = new Set<string>();
+  private ballAt: [number, number, number] = [PL / 2, PW / 2, 0];
+
+  constructor(private a: Assets, private tl: Timeline) {}
+
+  add(id: string, side: Side, keeper: boolean, inst: PlayerInstance, scale: number): PlayerCtl {
+    const info = clipInfoForBuild(this.a, inst.build);
+    const mixer = new THREE.AnimationMixer(inst.rig);
+    const h = hashId(id);
+    const ctl: PlayerCtl = {
+      id, side, keeper, inst, scale, info, mixer, acts: new Map(), foot: h % 100 < 22 ? 'L' : 'R',
+      pos: [PL / 2, PW / 2], vel: [0, 0], speed: 0, yaw: side === 'home' ? Math.PI / 2 : -Math.PI / 2, phase: (h % 997) / 997,
+      visible: true, scheduled: [], offset: [0, 0], holding: false, lastT: -1, active: null, activeW: 0,
+    };
+    this.players.set(id, ctl);
+    return ctl;
+  }
+
+  remove(id: string): void {
+    const c = this.players.get(id);
+    if (!c) return;
+    c.mixer.stopAllAction();
+    c.mixer.uncacheRoot(c.inst.rig);
+    this.players.delete(id);
+  }
+
+  private act(c: PlayerCtl, name: string): THREE.AnimationAction | null {
+    let a = c.acts.get(name);
+    if (a) return a;
+    const clip = clipsForBuild(this.a, c.inst.build).clips.get(name);
+    if (!clip) return null;
+    a = c.mixer.clipAction(clip);
+    a.setLoop(THREE.LoopRepeat, Infinity);
+    a.timeScale = 0;
+    a.play();
+    a.setEffectiveWeight(0);
+    c.acts.set(name, a);
+    return a;
+  }
+
+  /** Kontaktpunkt eines geplanten Abspiels (Ballstart) bzw. einer Annahme/Parade (Ballziel) */
+  kickPoint(flightId: number): [number, number, number] | null { return this.byFlightStart.get(flightId)?.contact ?? null; }
+  catchPoint(flightId: number): { p: [number, number, number]; known: number } | null {
+    const e = this.byFlightEnd.get(flightId);
+    return e ? { p: e.s.contact, known: e.known } : null;
+  }
+  /** geplante Abspielaktion eines Spielers, die bald (oder gerade) den Ball trifft */
+  pendingKick(id: string, T: number): Scheduled | null {
+    const c = this.players.get(id);
+    if (!c) return null;
+    for (const s of c.scheduled) if (s.flightId !== null && this.byFlightStart.get(s.flightId) === s && s.startTick <= T && T <= s.contactTick + 0.01) return s;
+    return null;
+  }
+
+  // ───────────────────────── Planung ─────────────────────────
+
+  private predictPos(id: string, tick: number): [number, number] | null {
+    return this.tl.playerPos(id, tick, [0, 0]);
+  }
+
+  private schedule(c: PlayerCtl, key: string, clip: string, contactTick: number, yaw: number, kind: string, flightId: number | null): Scheduled | null {
+    const info = c.info.actions.get(clip);
+    if (!info || !this.act(c, clip)) return null;
+    const lead = Math.min(info.contactT, MAX_LEAD);
+    const clipStart = info.contactT - lead;
+    const startTick = contactTick - lead / TICK_S;
+    const p = this.predictPos(c.id, contactTick) ?? c.pos;
+    // Kontaktpunkt: Modellraum (links = +X, vorn = +Z) gedreht um die Blickrichtung
+    const sx = info.contact.x * c.scale, sz = info.contact.z * c.scale;
+    const cs = Math.cos(yaw), sn = Math.sin(yaw);
+    const contact: [number, number, number] = [p[0] + sx * cs + sz * sn, p[1] - sx * sn + sz * cs, info.contact.y * c.scale];
+    const s: Scheduled = { key, clip, info, startTick, clipStart, contactTick, yaw, contact, kind, flightId };
+    // Überschneidung: frühere, noch nicht begonnene Aktion desselben Spielers verwerfen
+    c.scheduled = c.scheduled.filter((o) => o.contactTick < startTick - 1 || o.startTick < startTick - 6);
+    c.scheduled.push(s);
+    return s;
+  }
+
+  private mirror(name: string, foot: 'R' | 'L', native: 'R' | 'L'): string {
+    return foot === native ? name : `${name}_M`;
+  }
+
+  /** Abspielaktion (Pass, Schuss, Flanke, Kopfball, Abwurf) zum Flugbeginn */
+  private planKick(c: PlayerCtl, f: FlightInfo, kind: string): void {
+    const key = `k${f.id}`;
+    if (this.scheduledKeys.has(key)) return;
+    this.scheduledKeys.add(key);
+    const p = this.predictPos(c.id, f.t0) ?? c.pos;
+    const yaw = yawTo(f.to[0] - p[0], f.to[1] - p[1]);
+    const v = this.tl.playerVel(c.id, f.t0, [0, 0]);
+    const speed = Math.hypot(v[0], v[1]);
+    const h = hashId(key);
+    const weak = h % 100 < 14;
+    const foot: 'R' | 'L' = weak ? (c.foot === 'R' ? 'L' : 'R') : c.foot;
+    const dist = Math.hypot(f.to[0] - f.from[0], f.to[1] - f.from[1]);
+    // Ball kam gerade hoch an (Flanke/hoher Ball) ⇒ Volley bzw. Kopfball
+    const prev = this.tl.lastFlightBefore(f.t0 + 0.5, 3);
+    const arrivingHigh = prev && prev.t1 >= f.t0 - 1 && (prev.kind === 'cross' || prev.kind === 'lofted' || prev.kind === 'set_piece') && prev.h > 1.2;
+    let clip: string;
+    if (kind === 'header' || f.part === 'head') clip = h % 3 === 0 ? 'Soccer_Header' : this.mirror('Header', h % 2 ? 'R' : 'L', 'R');
+    else if (kind === 'throw' || f.part === 'hand') clip = dist > 25 ? 'Goalie_Throw' : 'Goalkeeper_Pass';
+    else if (c.keeper && f.kind === 'lofted' && dist > 30) clip = this.mirror('Goalkeeper_Drop_Kick', foot, 'R');
+    else if (kind === 'shot') {
+      if (arrivingHigh) clip = h % 7 === 0 ? 'Scissor_Kick' : this.mirror('Volley', foot, 'R');
+      else if (speed > 2.6) clip = this.mirror('Strike_Foward_Jog', foot, 'R');
+      else clip = h % 3 === 0 ? this.mirror('Kick_Soccerball', foot, 'L') : this.mirror('Soccer_Penalty_Kick', foot, 'R');
+    } else if (kind === 'cross' || f.kind === 'lofted' || f.kind === 'set_piece' && f.h > 2) {
+      clip = speed > 3 ? this.mirror('Strike_Foward_Jog', foot, 'R') : this.mirror('Soccer_Penalty_Kick', foot, 'R');
+    } else if (arrivingHigh) {
+      clip = this.mirror('Volley', foot, 'R');
+    } else {
+      // flacher Pass: Innenseite; direkt/kurz ⇒ schnelle Bewegung, im Lauf ⇒ Lauf-Schuss-Clip mit Innenseite
+      const quick = this.tl.lastFlightBefore(f.t0 + 0.5, 2)?.target === c.id;
+      clip = quick || dist < 12 ? this.mirror('Kick_Soccerball', foot, 'L') : speed > 3.4 && dist > 25 ? this.mirror('Strike_Foward_Jog', foot, 'R') : this.mirror('Soccer_Pass', foot, 'R');
+    }
+    const s = this.schedule(c, key, clip, f.t0, yaw, kind, f.id);
+    if (s) this.byFlightStart.set(f.id, s);
+  }
+
+  /** Annahme/Abwehr am Flugende bzw. beim Kontakt-Tick */
+  private planReceive(c: PlayerCtl, t: Touch, f: FlightInfo | null): void {
+    const key = `r${t.tick}|${t.id}|${t.kind}`;
+    if (this.scheduledKeys.has(key)) return;
+    this.scheduledKeys.add(key);
+    const p = this.predictPos(c.id, t.tick) ?? c.pos;
+    const v = this.tl.playerVel(c.id, t.tick, [0, 0]);
+    const speed = Math.hypot(v[0], v[1]);
+    const h = hashId(key);
+    const from = f ? f.from : null;
+    const faceBall = from ? yawTo(from[0] - p[0], from[1] - p[1]) : c.yaw;
+    const end = f ? f.to : null;
+    let clip: string | null = null;
+    let yaw = faceBall;
+    const high = f ? f.h > 1.4 && (f.kind === 'cross' || f.kind === 'lofted' || f.kind === 'set_piece') : false;
+    switch (t.kind) {
+      case 'save': case 'parry': case 'catch': {
+        if (!c.keeper) { clip = this.mirror('Header', h % 2 ? 'R' : 'L', 'R'); break; }
+        if (t.kind === 'catch' && high) { clip = 'Goalkeeper_Catch'; break; }
+        const lat = end ? lateral(p, faceBall, end) : 0;
+        const zEnd = f?.kind === 'shot' ? Math.min(2.2, f.h) : 0.5;
+        if (Math.abs(lat) > 1.0) clip = lat > 0 ? 'Goalkeeper_Diving_Save_M' : 'Goalkeeper_Diving_Save';
+        else clip = zEnd > 1.3 ? 'Goalkeeper_Catch' : 'Goalkeeper_Scoop';
+        break;
+      }
+      case 'block': clip = 'Center_Block'; break;
+      case 'tackle': {
+        const victim = this.tl.frameAt(t.tick - 1)?.s.carrier;
+        const vp = victim ? this.predictPos(victim, t.tick) : null;
+        if (vp) yaw = yawTo(vp[0] - p[0], vp[1] - p[1]);
+        clip = speed > 3 && h % 10 < 3 ? this.mirror('Soccer_Tackle', c.foot, 'R') : this.mirror('Soccer_Tackle_1', c.foot === 'R' ? 'L' : 'R', 'L');
+        break;
+      }
+      case 'intercept':
+        clip = high ? this.mirror('Header', h % 2 ? 'R' : 'L', 'R') : this.mirror('Soccer_Tackle_1', c.foot === 'R' ? 'L' : 'R', 'L');
+        break;
+      case 'clear':
+        clip = high ? (h % 2 ? 'Soccer_Header' : 'Header') : this.mirror('Kick_Soccerball', c.foot, 'L');
+        break;
+      case 'control': {
+        if (high && !c.keeper) clip = h % 2 ? 'Receive' : 'Receive_M';
+        else if (c.keeper && f && (f.kind === 'shot' || high)) clip = 'Goalkeeper_Catch';
+        else if (speed > 3.6) clip = null; // Mitnahme im Lauf: kein eigener Clip, Ball springt in den Laufweg
+        else if (f) clip = this.mirror('Receive_Soccerball', c.foot, 'R');
+        break;
+      }
+      default: clip = null;
+    }
+    if (!clip) return;
+    const s = this.schedule(c, key, clip, t.tick, yaw, t.kind, f?.id ?? null);
+    if (s && f) this.byFlightEnd.set(f.id, { s, known: this.lastPlanT });
+  }
+
+  private lastPlanT = 0;
+
+  /** Neue Kontakte im Vorlauffenster einplanen */
+  plan(T: number): void {
+    this.lastPlanT = T;
+    const horizon = T + LEAD_TICKS + 2;
+    for (const t of this.tl.touchesIn(T - 2, horizon)) {
+      const c = this.players.get(t.id);
+      if (!c) continue;
+      if (t.kind === 'pass' || t.kind === 'shot' || t.kind === 'header' || t.kind === 'cross' || t.kind === 'throw') {
+        const f = [...this.tl.flights.values()].find((x) => x.t0 === t.tick && x.by === t.id);
+        if (f) this.planKick(c, f, t.kind);
+      } else {
+        const f = [...this.tl.flights.values()].filter((x) => x.t1 <= t.tick && x.t1 >= t.tick - 3).sort((a, b) => b.t1 - a.t1)[0] ?? null;
+        this.planReceive(c, t, f && (f.target === t.id || t.kind !== 'control') ? f : null);
+      }
+    }
+    // Torwart bei Toren: Hechtsprung in die Ecke, der Ball geht vorbei (kein Kontakt)
+    for (const f of this.tl.flights.values()) {
+      if (f.kind !== 'shot' || f.result !== 'goal' || !f.target || f.t1 < T - 2 || f.t1 > horizon) continue;
+      const gk = this.players.get(f.target);
+      const key = `g${f.id}`;
+      if (!gk || this.scheduledKeys.has(key)) continue;
+      this.scheduledKeys.add(key);
+      const p = this.predictPos(gk.id, f.t1) ?? gk.pos;
+      const yaw = yawTo(f.from[0] - p[0], f.from[1] - p[1]);
+      const lat = lateral(p, yaw, f.to);
+      this.schedule(gk, key, lat > 0 ? 'Goalkeeper_Diving_Save_M' : 'Goalkeeper_Diving_Save', f.t1 - 1, yaw, 'beaten', null);
+    }
+    if (this.scheduledKeys.size > 600) this.scheduledKeys = new Set([...this.scheduledKeys].slice(-300));
+    for (const [id, s] of this.byFlightStart) if (s.contactTick < T - 60) this.byFlightStart.delete(id);
+    for (const [id, s] of this.byFlightEnd) if (s.s.contactTick < T - 60) this.byFlightEnd.delete(id);
+  }
+
+  // ───────────────────────── Auswertung je Bild ─────────────────────────
+
+  setBall(b: [number, number, number]): void { this.ballAt = b; }
+
+  update(T: number): void {
+    const fr = this.tl.frameAt(T);
+    const carrier = fr?.s.carrier ?? null;
+    const carrierCtl = carrier ? this.players.get(carrier) : null;
+    for (const c of this.players.values()) {
+      const p = this.tl.playerPos(c.id, T, c.pos);
+      c.visible = !!p;
+      if (!p) continue;
+      this.tl.playerVel(c.id, T, c.vel);
+      const dtT = c.lastT < 0 ? 0 : Math.max(-2, Math.min(4, T - c.lastT));
+      c.lastT = T;
+      const dt = dtT * TICK_S;
+      c.speed = Math.hypot(c.vel[0], c.vel[1]);
+
+      // aktive Aktion
+      c.scheduled = c.scheduled.filter((s) => T < s.startTick + (s.info.exitT - s.clipStart + FADE_OUT) / TICK_S);
+      let act: Scheduled | null = null; let aw = 0; let at = 0;
+      for (const s of c.scheduled) {
+        if (T < s.startTick) continue;
+        const tl = s.clipStart + (T - s.startTick) * TICK_S;
+        const fi = smooth((T - s.startTick) * TICK_S / FADE_IN);
+        const fo = tl > s.info.exitT ? 1 - smooth((tl - s.info.exitT) / FADE_OUT) : 1;
+        const w = Math.min(fi, fo);
+        if (w > aw) { act = s; aw = w; at = Math.min(s.info.duration - 0.001, tl); }
+      }
+      c.active = act; c.activeW = aw;
+
+      // Halten (Torwart mit Ball in den Händen)
+      const last = carrier === c.id ? this.tl.lastTouchOf(c.id, T) : null;
+      c.holding = carrier === c.id && c.keeper && !!last && (last.kind === 'save' || last.kind === 'catch' || (last.kind === 'control' && this.cameFromShotOrCross(last.tick)));
+
+      // Blickrichtung
+      let want = c.yaw;
+      const bx = this.ballAt[0] - p[0], by = this.ballAt[1] - p[1];
+      const ballYaw = Math.hypot(bx, by) > 0.3 ? yawTo(bx, by) : c.yaw;
+      const velYaw = yawTo(c.vel[0], c.vel[1]);
+      const jockey = !c.keeper && carrierCtl && carrierCtl.side !== c.side && carrier !== c.id
+        && Math.hypot(carrierCtl.pos[0] - p[0], carrierCtl.pos[1] - p[1]) < 7 && c.speed < 4.2;
+      if (act && aw > 0.05) want = act.yaw;
+      else if (c.keeper) want = c.speed > 3.2 ? velYaw : ballYaw;
+      else if (jockey) want = yawTo(carrierCtl!.pos[0] - p[0], carrierCtl!.pos[1] - p[1]);
+      else if (c.speed > 1.4) want = velYaw;
+      else if (carrier === c.id) want = c.speed > 0.4 ? velYaw : c.yaw;
+      else want = ballYaw;
+      const maxTurn = (act ? 10 : c.speed > 5 ? 4.5 : 8) * Math.max(dt, 0);
+      c.yaw = ang(c.yaw + Math.max(-maxTurn, Math.min(maxTurn, ang(want - c.yaw))));
+
+      // Fortbewegung relativ zur Blickrichtung
+      const cs = Math.cos(c.yaw), sn = Math.sin(c.yaw);
+      const fwd = c.vel[0] * sn + c.vel[1] * cs;      // entlang Blickrichtung
+      const left = c.vel[0] * cs - c.vel[1] * sn;     // positiv = nach links (Modell +X)
+      const s = c.speed;
+      const wF = s < 0.05 ? 1 : Math.max(0, fwd / s) ** 2;
+      const wB = s < 0.05 ? 0 : Math.max(0, -fwd / s) ** 2;
+      const wL = s < 0.05 ? 0 : Math.max(0, left / s) ** 2;
+      const wR = s < 0.05 ? 0 : Math.max(0, -left / s) ** 2;
+      const moving = smooth((s - 0.15) / 0.7);
+      const weights = new Map<string, number>();
+      const add = (n: string, w: number) => { if (w > 0.001) weights.set(n, (weights.get(n) ?? 0) + w); };
+      // vorwärts: Geschwindigkeitsstufen
+      const fwdSet = carrier === c.id && s > 1.2 && s < 3.8 ? LOOPS_FWD.map(([n, v]) => (n === 'Jog_Forward' ? ['Dribble', 2.789] as [string, number] : [n, v] as [string, number])) : LOOPS_FWD;
+      let natural = 0;
+      {
+        const sp = Math.max(fwdSet[0]![1], Math.min(fwdSet[fwdSet.length - 1]![1], s));
+        for (let i = 0; i < fwdSet.length; i++) {
+          const [n, v] = fwdSet[i]!;
+          const lo = i > 0 ? fwdSet[i - 1]![1] : -Infinity, hi = i < fwdSet.length - 1 ? fwdSet[i + 1]![1] : Infinity;
+          let w = 0;
+          if (sp === v) w = 1;
+          else if (sp < v && sp > lo) w = (sp - lo) / (v - lo);
+          else if (sp > v && sp < hi) w = (hi - sp) / (hi - v);
+          if (w > 0) { add(n, w * wF * moving); natural += w * wF * v; }
+        }
+      }
+      const side = c.keeper ? 'Goalkeeper_Sidestep' : s > 3.2 ? 'Jog_Strafe_Left' : 'Jockey';
+      add(side, wL * moving); natural += wL * (c.keeper ? 2.354 : s > 3.2 ? 3.01 : 2.354);
+      add(c.keeper ? 'Goalkeeper_Sidestep_M' : s > 3.2 ? 'Jog_Strafe_Right' : 'Jockey_M', wR * moving); natural += wR * (s > 3.2 && !c.keeper ? 2.398 : 2.354);
+      add('Jog_Backward', wB * moving); natural += wB * 2.38;
+      // Stand: Torwart in Bereitschaft, Ballführender unter Druck schirmt ab
+      const near = carrier === c.id ? this.nearestOpp(c) : 99;
+      const idle = c.keeper && Math.abs(this.ballAt[0] - (c.side === 'home' ? 0 : PL)) < 45 ? 'GK_Ready' : carrier === c.id && near < 2.5 ? 'Shield' : 'Idle';
+      add(idle, 1 - moving);
+      // Zyklus: gemeinsame Phase, Tempo aus echter Geschwindigkeit / natürlicher Clipgeschwindigkeit
+      let cyc = 0, wsum = 0;
+      for (const [n, w] of weights) { const li = c.info.loops.get(n); if (li && li.speed > 0) { cyc += li.duration * w; wsum += w; } }
+      if (wsum > 0.01) {
+        cyc /= wsum;
+        const rate = natural > 0.1 ? Math.max(0.55, Math.min(1.8, s / (natural / Math.max(0.01, wsum)))) : 1;
+        c.phase = (c.phase + (dt * rate) / cyc + 10) % 1;
+      }
+      const locoW = 1 - aw;
+      for (const [n, a] of c.acts) {
+        const li = c.info.loops.get(n);
+        if (!li) continue;
+        const w = (weights.get(n) ?? 0) * locoW;
+        a.setEffectiveWeight(w);
+        if (w > 0) {
+          const ph = li.speed > 0 ? (n === 'Dribble' ? c.phase * 0.5 : c.phase) + li.phase0 : (T * TICK_S) / li.duration + (hashId(c.id) % 100) / 100;
+          a.time = (((ph % 1) + 1) % 1) * li.duration;
+        }
+      }
+      for (const n of weights.keys()) if (!c.acts.has(n)) { const a = this.act(c, n); if (a) a.setEffectiveWeight(0); }
+      // Aktionen
+      for (const [n, a] of c.acts) {
+        if (c.info.loops.has(n)) continue;
+        if (act && n === act.clip) { a.setEffectiveWeight(aw); a.time = at; } else a.setEffectiveWeight(0);
+      }
+      c.mixer.update(0);
+
+      // Haltepose (Oberkörper) über die Fortbewegung legen
+      if (c.holding && aw < 0.5) {
+        const k = 1 - aw * 2;
+        for (const [b, q] of c.info.hold) { const bone = c.inst.bones.get(b); if (bone) bone.quaternion.slerp(q, k); }
+      }
+
+      // Wurzelweg (Hechtsprung, Grätsche): sichtbare Verschiebung, danach langsam zurück zur Serverposition
+      if (act && act.info.root && aw > 0.01) {
+        const r0 = rootAt(act.info, act.clipStart), r1 = rootAt(act.info, at);
+        const dx = (r1[0] - r0[0]) * c.scale, dz = (r1[1] - r0[1]) * c.scale;
+        const ys = Math.cos(act.yaw), yn = Math.sin(act.yaw);
+        const tx = dx * ys + dz * yn, ty = -dx * yn + dz * ys;
+        c.offset[0] += (tx - c.offset[0]) * Math.min(1, aw * 2);
+        c.offset[1] += (ty - c.offset[1]) * Math.min(1, aw * 2);
+      } else if (dt > 0) {
+        const k = Math.exp(-dt / 0.6);
+        c.offset[0] *= k; c.offset[1] *= k;
+      }
+      const root = c.inst.root;
+      root.visible = c.visible;
+      root.position.set(p[0] + c.offset[0] - PL / 2, 0, p[1] + c.offset[1] - PW / 2);
+      root.rotation.y = c.yaw;
+    }
+  }
+
+  private cameFromShotOrCross(tick: number): boolean {
+    const f = this.tl.lastFlightBefore(tick + 0.5, 12);
+    return !!f && (f.kind === 'shot' || f.kind === 'cross' || (f.kind === 'set_piece' && f.h > 2));
+  }
+
+  private nearestOpp(c: PlayerCtl): number {
+    let d = 99;
+    for (const o of this.players.values()) if (o.side !== c.side && o.visible) d = Math.min(d, Math.hypot(o.pos[0] - c.pos[0], o.pos[1] - c.pos[1]));
+    return d;
+  }
+
+  /** Ball am Fuß: Position des Balls im Modellraum je Laufphase (Ballberührung im Takt des starken Fußes) */
+  dribbleBall(c: PlayerCtl, out: [number, number, number]): [number, number, number] {
+    const s = c.speed;
+    const li = c.info.loops.get(s > 4.2 ? 'Run' : 'Jog_Forward');
+    const cyc = li?.duration ?? 0.8;
+    const A = Math.max(0, Math.min(1.1, s * cyc * 0.32));
+    // Berührung, wenn der starke Fuß vorn ist (links: Phase 0, rechts: 0,5)
+    const touchPh = c.foot === 'L' ? 0 : 0.5;
+    const d = 0.36 * c.scale + A * (1 - Math.cos(2 * Math.PI * (c.phase - touchPh))) / 2;
+    const lat = (c.foot === 'R' ? -0.09 : 0.09) * c.scale;
+    const cs = Math.cos(c.yaw), sn = Math.sin(c.yaw);
+    out[0] = c.pos[0] + c.offset[0] + lat * cs + d * sn;
+    out[1] = c.pos[1] + c.offset[1] - lat * sn + d * cs;
+    out[2] = 0.11;
+    return out;
+  }
+
+  /** Ball in den Händen des Torwarts */
+  heldBall(c: PlayerCtl, out: [number, number, number]): [number, number, number] {
+    const h = c.info.holdBall;
+    const cs = Math.cos(c.yaw), sn = Math.sin(c.yaw);
+    const x = h.x * c.scale, z = Math.max(0.25, h.z) * c.scale;
+    out[0] = c.pos[0] + c.offset[0] + x * cs + z * sn;
+    out[1] = c.pos[1] + c.offset[1] - x * sn + z * cs;
+    out[2] = Math.max(0.9, h.y) * c.scale;
+    return out;
+  }
+}
+
+/** seitlicher Abstand eines Punkts von der Blickachse (positiv = links des Spielers) */
+function lateral(p: [number, number], yaw: number, q: [number, number]): number {
+  const dx = q[0] - p[0], dy = q[1] - p[1];
+  return dx * Math.cos(yaw) - dy * Math.sin(yaw);
+}

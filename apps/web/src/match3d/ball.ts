@@ -1,0 +1,274 @@
+/**
+ * Ball der 3D-Ansicht. Der Server bestimmt, wer wann den Ball spielt und wohin (Flug: Start-/Ankunftstick,
+ * Ziel, Art, Ausgang). Die Darstellung legt die Kontaktpunkte an den Körper (Fuß/Kopf/Hände laut Clip)
+ * und zeichnet dazwischen physikalisch plausible Bahnen:
+ * - flach: rollend mit Reibung · hoch: Parabel (Schwerkraft), lange Bälle setzen vor dem Ziel auf und rollen aus
+ * - Flanke: Bogen bis Kopfhöhe · Schuss: gestreckt, leicht steigend · Paraden: Abprall an den Händen
+ * Ohne Flug: am Fuß (Einzelkontakte im Laufrhythmus), in den Händen des Torwarts oder frei (Serverball).
+ */
+import * as THREE from 'three';
+import type { FlightInfo } from '../lib/matchClient';
+import type { Director } from './director';
+import type { Timeline } from './timeline';
+import { TICK_S } from './timeline';
+import { PL, PW } from './stadium';
+
+export const BALL_R = 0.11;
+
+const ease = (x: number) => (x <= 0 ? 0 : x >= 1 ? 1 : x * x * (3 - 2 * x));
+
+export interface BallState { p: [number, number, number]; mode: 'flight' | 'feet' | 'hands' | 'loose'; flight: FlightInfo | null }
+
+export class BallModel {
+  readonly state: BallState = { p: [PL / 2, PW / 2, BALL_R], mode: 'loose', flight: null };
+  /** Versatz beim Übergang in den freien Ball (klingt ab) */
+  private carry: [number, number, number] = [0, 0, 0];
+  private lastMode: BallState['mode'] = 'loose';
+  private lastP: [number, number, number] = [PL / 2, PW / 2, BALL_R];
+  private startCache = new Map<number, [number, number, number]>();
+  readonly mesh: THREE.Mesh;
+  private spinAxis = new THREE.Vector3(1, 0, 0);
+
+  constructor(private tl: Timeline, private dir: Director) {
+    this.mesh = new THREE.Mesh(new THREE.SphereGeometry(BALL_R, 24, 16), new THREE.MeshStandardMaterial({ map: ballTexture(), roughness: 0.45 }));
+    this.mesh.castShadow = true;
+  }
+
+  /** Startpunkt eines Flugs: Kontaktpunkt des Schützen (einmal festgelegt, damit die Bahn nicht springt) */
+  private start(f: FlightInfo, T: number): [number, number, number] {
+    const hit = this.startCache.get(f.id);
+    if (hit) return hit;
+    const k = this.dir.kickPoint(f.id);
+    let p: [number, number, number] = k ? [...k] : [f.from[0], f.from[1], f.part === 'head' ? 2.0 : f.part === 'hand' ? 1.9 : BALL_R];
+    // Abpraller (Parade, Block): ohne eigene Schussbewegung setzt der Ball dort fort, wo der vorige Flug endete (Hände/Körper)
+    if (!k) {
+      const prev = this.tl.lastFlightBefore(f.t0 + 0.5, 1.5);
+      if (prev && prev.id !== f.id && prev.target === f.by) p = this.end(prev, prev.t1);
+    }
+    if (f.part === 'foot') p[2] = Math.max(BALL_R, Math.min(p[2], this.prevFlightEndHeight(f) ?? p[2]));
+    // Erst festschreiben, wenn der Kontakt erreicht ist (vorher kann die Planung noch nachziehen)
+    if (T >= f.t0) this.startCache.set(f.id, p);
+    if (this.startCache.size > 80) this.startCache.delete(this.startCache.keys().next().value as number);
+    return p;
+  }
+
+  private prevFlightEndHeight(f: FlightInfo): number | null {
+    const prev = this.tl.lastFlightBefore(f.t0 + 0.5, 2);
+    if (!prev || prev.t1 < f.t0 - 1) return null;
+    return this.endHeight(prev);
+  }
+
+  /** Höhe am Flugende (Annahme): Kopfball-/Volleyhöhe bei Flanken, Brust bei hohen Pässen, sonst am Boden */
+  private endHeight(f: FlightInfo): number {
+    if (f.kind === 'shot') return f.result === 'wide' && f.h > 2 ? 2.9 : Math.min(2.1, Math.max(BALL_R, f.h));
+    if (f.kind === 'cross' || (f.kind === 'set_piece' && f.h > 2)) return f.h > 2 ? 1.9 : 0.45;
+    return BALL_R;
+  }
+
+  /** Endpunkt: Kontaktpunkt des Annehmenden/Torwarts, sobald geplant (weich eingeblendet), sonst Serverziel */
+  private end(f: FlightInfo, T: number): [number, number, number] {
+    const base: [number, number, number] = [f.to[0], f.to[1], this.endHeight(f)];
+    // Tor: Ball fliegt bis ins Netz
+    if (f.result === 'goal') { base[0] = f.to[0] > PL / 2 ? PL + 0.9 : -0.9; base[2] = Math.min(2.0, Math.max(0.25, f.h)); return base; }
+    const c = this.dir.catchPoint(f.id);
+    if (!c) return base;
+    const w = ease((T - c.known) / 4);
+    const z = c.p[2];
+    return [base[0] + (c.p[0] - base[0]) * w, base[1] + (c.p[1] - base[1]) * w, base[2] + (z - base[2]) * w];
+  }
+
+  private flightPos(f: FlightInfo, T: number, out: [number, number, number]): [number, number, number] {
+    const S = this.start(f, T), E = this.end(f, T);
+    const dur = Math.max(1, f.t1 - f.t0);
+    const tau = Math.max(0, Math.min(1, (T - f.t0) / dur));
+    const dx = E[0] - S[0], dy = E[1] - S[1];
+    let fx = tau, z: number;
+    const Tsec = dur * TICK_S;
+    if (f.kind === 'shot') {
+      // gestreckt: kaum Verzögerung, leichter Bogen (Schusshöhe am Ziel)
+      fx = tau * (1.08 - 0.08 * tau);
+      const arc = f.part === 'head' ? 0.25 : Math.min(1.2, Math.max(0.1, (f.h > 2 ? 1.6 : 0.35) * Tsec));
+      z = S[2] + (E[2] - S[2]) * tau + 4 * arc * tau * (1 - tau);
+    } else if (f.h > 1.8 || f.kind === 'cross' || f.kind === 'lofted') {
+      // hoher Ball: Parabel; lange Bälle ohne Kopfball-/Brustannahme setzen kurz vor dem Ziel auf und rollen aus
+      const apex = Math.max(f.h, 1.2);
+      const bounce = E[2] <= BALL_R + 0.05 && f.kind !== 'cross' && Tsec > 1.2;
+      const tl = bounce ? 0.82 : 1;
+      fx = tau * (1.04 - 0.04 * tau);
+      if (tau <= tl) {
+        const u = tau / tl;
+        const zEnd = bounce ? BALL_R : E[2];
+        z = S[2] + (zEnd - S[2]) * u + 4 * apex * u * (1 - u);
+      } else {
+        const u = (tau - tl) / (1 - tl);
+        z = BALL_R + 4 * apex * 0.07 * u * (1 - u);
+      }
+    } else if (f.h > 0.6) {
+      // halbhoch gespielter Ball (scharf, flach über den Rasen)
+      fx = tau * (1.12 - 0.12 * tau);
+      z = S[2] + (E[2] - S[2]) * tau + 4 * f.h * 0.6 * tau * (1 - tau);
+    } else {
+      // flach: rollt mit gleichmäßiger Verzögerung (am Ziel noch nicht ganz liegen geblieben)
+      const beta = 0.55;
+      fx = (tau * (2 - beta * tau)) / (2 - beta);
+      z = BALL_R + (S[2] - BALL_R) * Math.max(0, 1 - tau * 6);
+    }
+    out[0] = S[0] + dx * fx; out[1] = S[1] + dy * fx; out[2] = Math.max(BALL_R, z);
+    return out;
+  }
+
+  /**
+   * Nach dem Flug: Abpraller und Bälle ins Aus sichtbar zu Ende spielen, bevor der Server den Ball für den
+   * Neustart versetzt (Parade über die Latte/um den Pfosten, Schuss neben das Tor, Ball zappelt im Netz).
+   */
+  private aftermath(T: number, out: [number, number, number]): boolean {
+    const lf = this.tl.lastFlightBefore(T, 70);
+    if (!lf || !lf.result) return false;
+    const age = (T - lf.t1) * TICK_S;
+    const E = this.end(lf, lf.t1);
+    const S = this.start(lf, lf.t1);
+    const dirx = E[0] - S[0], diry = E[1] - S[1];
+    const len = Math.hypot(dirx, diry) || 1;
+    const ux = dirx / len, uy = diry / len;
+    const goalX = E[0] > PL / 2 ? PL : 0;
+    const sgn = goalX > 0 ? 1 : -1;
+    if (lf.result === 'goal') {
+      // ins Netz, fällt herunter und bleibt liegen (bis zum Wiederanstoß)
+      if (this.tl.frameAt(T)?.scene !== this.tl.frameAt(lf.t1)?.scene && age > 1.5) return false;
+      const back = goalX + sgn * 1.9;
+      const k = Math.min(1, age / 0.25);
+      out[0] = E[0] + (back - E[0]) * ease(k);
+      out[1] = E[1] + uy * 0.4 * ease(k);
+      const g = 9.81, t = age;
+      const z0 = E[2];
+      const zf = z0 - 0.5 * g * t * t;
+      out[2] = zf > BALL_R ? zf : BALL_R + Math.abs(Math.sin(t * 9)) * Math.max(0, 0.35 - t * 0.25);
+      return true;
+    }
+    if (age > 1.3) return false;
+    if (lf.result === 'parry') {
+      // über die Latte (hoch) oder um den Pfosten (flach) ins Toraus
+      const over = E[2] > 1.3;
+      const side = E[1] >= PW / 2 ? 1 : -1;
+      const vx = sgn * 6, vy = over ? uy * 2 : side * 7, vz = over ? 6.5 : 2.5;
+      out[0] = E[0] + vx * age; out[1] = E[1] + vy * age;
+      out[2] = Math.max(BALL_R, E[2] + vz * age - 4.9 * age * age);
+      return true;
+    }
+    if (lf.result === 'wide' || lf.result === 'post') {
+      // weiter ins Aus (Pfosten: zurück ins Feld, dann Neustart)
+      const sp = (len / Math.max(1, lf.t1 - lf.t0)) / TICK_S;
+      const rv = lf.result === 'post' ? -0.35 : 0.8;
+      const d = sp * rv * age * (1 - Math.min(0.9, age / 2.6));
+      out[0] = E[0] + ux * d; out[1] = E[1] + uy * d;
+      out[2] = Math.max(BALL_R, E[2] + (lf.result === 'post' ? 1.5 : 0.5) * age - 4.9 * age * age);
+      return true;
+    }
+    if (lf.result === 'block' || lf.result === 'save') {
+      // nur wenn der Server danach neu aufsetzt (Ecke): Ball springt vom Körper ab
+      const jumped = Math.hypot(this.tl.ball(lf.t1 + 2, [0, 0, 0])[0] - lf.to[0], this.tl.ball(lf.t1 + 2, [0, 0, 0])[1] - lf.to[1]) > 5;
+      if (!jumped || this.tl.carrierAt(T)) return false;
+      out[0] = E[0] - ux * 5 * age + sgn * 3 * age; out[1] = E[1] + (E[1] >= PW / 2 ? 1 : -1) * 6 * age;
+      out[2] = Math.max(BALL_R, E[2] + 3 * age - 4.9 * age * age);
+      return true;
+    }
+    return false;
+  }
+
+  /** wurde der Ball im letzten Bild versetzt (Neustart, Schnitt)? */
+  jumped = false;
+  private lastT = -1;
+
+  update(T: number, dtSec: number): BallState {
+    const st = this.state;
+    const p = st.p;
+    const f = this.tl.flightAt(T);
+    const carrier = this.tl.carrierAt(T);
+    const cc = carrier ? this.dir.players.get(carrier) : null;
+    this.jumped = false;
+    if (!f && !(cc && cc.visible) && this.aftermath(T, p)) {
+      st.flight = null;
+      st.mode = 'loose';
+      this.lastMode = 'loose';
+    } else if (f) {
+      this.flightPos(f, T, p);
+      st.mode = 'flight'; st.flight = f;
+    } else if (cc && cc.visible) {
+      st.flight = null;
+      if (cc.holding) { this.dir.heldBall(cc, p); st.mode = 'hands'; }
+      else {
+        this.dir.dribbleBall(cc, p);
+        st.mode = 'feet';
+        // Ausholbewegung: Ball läuft in den Kontaktpunkt des geplanten Abspiels
+        const k = this.dir.pendingKick(cc.id, T);
+        if (k) {
+          const w = ease((T - k.startTick) / Math.max(1, k.contactTick - k.startTick));
+          p[0] += (k.contact[0] - p[0]) * w; p[1] += (k.contact[1] - p[1]) * w; p[2] += (Math.max(BALL_R, Math.min(k.contact[2], 0.4)) - p[2]) * w;
+        }
+      }
+    } else {
+      st.flight = null;
+      this.tl.ball(T, p);
+      p[2] = Math.max(BALL_R, p[2]);
+      st.mode = 'loose';
+      // freier Ball, den gleich jemand spielt (zweiter Ball, Abpraller): Ball läuft in dessen Kontaktpunkt
+      const nf = this.tl.nextFlightAfter(T, 8);
+      const k = nf?.by ? this.dir.pendingKick(nf.by, T) : null;
+      if (k) {
+        const w = ease((T - k.startTick) / Math.max(1, k.contactTick - k.startTick));
+        p[0] += (k.contact[0] - p[0]) * w; p[1] += (k.contact[1] - p[1]) * w; p[2] += (Math.max(BALL_R, Math.min(k.contact[2], 0.4)) - p[2]) * w;
+      }
+    }
+    // Übergänge glätten: Sprung zwischen Modellen klingt in ~0,25 s ab (außer bei Schnitten)
+    // Sprungschwelle: was der Ball seit dem letzten Bild regulär zurücklegen kann (bis 45 m/s), plus 4 m –
+    // sonst blendet ein schneller Schuss bei niedriger Bildrate oder 4×-Tempo fälschlich ab
+    const dT = this.lastT < 0 ? 0 : Math.min(6, Math.abs(T - this.lastT));
+    const jumpLim = 4 + 45 * dT * TICK_S;
+    this.lastT = T;
+    if (st.mode !== this.lastMode) {
+      const jump = Math.hypot(p[0] - this.lastP[0], p[1] - this.lastP[1]);
+      if (jump < jumpLim) { this.carry[0] = this.lastP[0] - p[0]; this.carry[1] = this.lastP[1] - p[1]; this.carry[2] = this.lastP[2] - p[2]; }
+      else this.carry = [0, 0, 0];
+      this.lastMode = st.mode;
+    }
+    if (Math.hypot(p[0] - this.lastP[0], p[1] - this.lastP[1]) > jumpLim) { this.jumped = true; this.carry = [0, 0, 0]; }
+    const k = Math.exp(-Math.max(0, dtSec) / 0.09);
+    this.carry[0] *= k; this.carry[1] *= k; this.carry[2] *= k;
+    p[0] += this.carry[0]; p[1] += this.carry[1]; p[2] = Math.max(BALL_R, p[2] + this.carry[2]);
+    // Drehung: rollen (Boden) bzw. Drall (Flug)
+    const mx = p[0] - this.lastP[0], my = p[1] - this.lastP[1];
+    const d = Math.hypot(mx, my);
+    if (d > 1e-4 && d < 5) {
+      this.spinAxis.set(my, 0, -mx).normalize();
+      this.mesh.rotateOnWorldAxis(this.spinAxis, d / BALL_R);
+    }
+    this.lastP[0] = p[0]; this.lastP[1] = p[1]; this.lastP[2] = p[2];
+    this.mesh.position.set(p[0] - PL / 2, p[2], p[1] - PW / 2);
+    return st;
+  }
+
+  dispose(): void {
+    this.mesh.geometry.dispose();
+    const m = this.mesh.material as THREE.MeshStandardMaterial;
+    m.map?.dispose(); m.dispose();
+  }
+}
+
+/** Ballmuster (weiß mit dunklen Feldern, äquirektangulär) */
+function ballTexture(): THREE.CanvasTexture {
+  const c = document.createElement('canvas');
+  c.width = 256; c.height = 128;
+  const g = c.getContext('2d')!;
+  g.fillStyle = '#f7f7f4'; g.fillRect(0, 0, 256, 128);
+  g.fillStyle = '#1d2026';
+  const spots: Array<[number, number]> = [[0.5, 0.5], [0, 0.5], [0.25, 0.18], [0.75, 0.18], [0.25, 0.82], [0.75, 0.82], [0.5, 0.02], [0.5, 0.98], [0.0, 0.02], [0, 0.98], [1, 0.5]];
+  for (const [u, v] of spots) {
+    g.beginPath();
+    const cx = u * 256, cy = v * 128, r = 13;
+    for (let i = 0; i < 5; i++) { const a = -Math.PI / 2 + (i * 2 * Math.PI) / 5; const x = cx + Math.cos(a) * r * (1 / Math.max(0.35, Math.cos((v - 0.5) * Math.PI))), y = cy + Math.sin(a) * r; if (i) g.lineTo(x, y); else g.moveTo(x, y); }
+    g.closePath(); g.fill();
+  }
+  const t = new THREE.CanvasTexture(c);
+  t.colorSpace = THREE.SRGBColorSpace;
+  return t;
+}

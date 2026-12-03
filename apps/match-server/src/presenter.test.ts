@@ -14,35 +14,35 @@ function run(seed: string, onTick?: (p: Presenter, e: MatchEngine, realMs: numbe
 }
 
 describe('Torjubel', () => {
-  it('Tor → Wiederanstoß ≈ 4–5 s Echtzeit, danach ohne Verzögerung weiter', () => {
+  it('Tor → Wiederanstoß ≈ 7–8 s Echtzeit, danach ohne Verzögerung weiter', () => {
     const r = run('p1');
     const evs = r.msgs.filter((m) => m.t === 'ev').flatMap((m) => (m as { events: Array<{ type: string; tick: number }>; at: number }).events.map((e) => ({ ...e, at: m.at })));
     const goals = evs.filter((e) => e.type === 'goal');
     expect(goals.length).toBeGreaterThan(0);
     for (const g of goals) {
       const k = evs.find((e) => e.type === 'kickoff' && e.tick > g.tick);
-      if (!k) continue; // Tor kurz vor Schluss
+      if (!k || evs.some((e) => e.type === 'halftime' && e.tick > g.tick && e.tick < k.tick)) continue; // Tor kurz vor Halbzeit/Schluss
       const sec = (k.at - g.at) / 1000;
-      expect(sec).toBeGreaterThanOrEqual(4);
-      expect(sec).toBeLessThanOrEqual(5);
+      expect(sec).toBeGreaterThanOrEqual(7);
+      expect(sec).toBeLessThanOrEqual(8);
     }
   });
 });
 
-describe('Wiedergabe (komplette Partie, 2-fache Bewegung, schnelle Uhr)', () => {
+describe('Wiedergabe (komplette Partie, Bewegung in Echtzeit, schnelle Uhr)', () => {
   const a = run('p1');
   const frames = a.msgs.filter((m) => m.t === 'frame') as Array<{ s: Snapshot; scene: number; at: number }>;
 
-  it('ganze Partie in ca. 3 Minuten (plus kurzer Torjubel je Tor), ca. 90 s je Halbzeit, ohne Sprünge', () => {
+  it('ganze Partie in ca. 6 Minuten (plus kurzer Torjubel je Tor), ca. 3 min je Halbzeit, ohne Sprünge', () => {
     const goals = a.e.events.filter((e) => e.type === 'goal');
     const holdSec = (n: number) => (n * GOAL_HOLD_MS) / 1000;
-    expect(a.p.realMs / 1000 - holdSec(goals.length)).toBeGreaterThan(178);
-    expect(a.p.realMs / 1000 - holdSec(goals.length)).toBeLessThan(186);
+    expect(a.p.realMs / 1000 - holdSec(goals.length)).toBeGreaterThan(358);
+    expect(a.p.realMs / 1000 - holdSec(goals.length)).toBeLessThan(366);
     expect(a.msgs.some((m) => m.t === 'skip')).toBe(false);
     const half = frames.find((f) => f.s.tick >= TICKS_PER_HALF)!;
     const firstHalfGoals = goals.filter((g) => g.tick < TICKS_PER_HALF).length;
-    expect(half.at / 1000 - holdSec(firstHalfGoals)).toBeGreaterThan(88);
-    expect(half.at / 1000 - holdSec(firstHalfGoals)).toBeLessThan(92);
+    expect(half.at / 1000 - holdSec(firstHalfGoals)).toBeGreaterThan(178);
+    expect(half.at / 1000 - holdSec(firstHalfGoals)).toBeLessThan(182);
     // lückenlos: aufeinanderfolgende Bilder liegen 2 Ticks auseinander
     for (let i = 1; i < frames.length; i++) expect(frames[i]!.s.tick - frames[i - 1]!.s.tick).toBeLessThanOrEqual(2);
   });
@@ -52,7 +52,7 @@ describe('Wiedergabe (komplette Partie, 2-fache Bewegung, schnelle Uhr)', () => 
     expect(CLOCK_SECONDS_PER_TICK / TICK_SECONDS).toBeGreaterThan(10);
   });
 
-  it('gezeigte Bewegung höchstens ca. doppelt so schnell wie echt', () => {
+  it('gezeigte Bewegung in natürlichem Tempo (nicht schneller als echt)', () => {
     let maxPlayer = 0, maxBall = 0;
     for (let i = 1; i < frames.length; i++) {
       const prev = frames[i - 1]!, m = frames[i]!;
@@ -62,8 +62,8 @@ describe('Wiedergabe (komplette Partie, 2-fache Bewegung, schnelle Uhr)', () => 
       for (const [id, x, y] of m.s.players) { const q = pm.get(id); if (q) maxPlayer = Math.max(maxPlayer, Math.hypot(x - q[1], y - q[2]) / realSec); }
       maxBall = Math.max(maxBall, Math.hypot(m.s.ball[0] - prev.s.ball[0], m.s.ball[1] - prev.s.ball[1]) / realSec);
     }
-    expect(maxPlayer).toBeLessThan(2 * 10.5);
-    expect(maxBall).toBeLessThan(2 * 40); // harte Schüsse bis ca. 35–40 m/s sind real
+    expect(maxPlayer).toBeLessThan(10.5);
+    expect(maxBall).toBeLessThan(40); // harte Schüsse bis ca. 35–40 m/s sind real
   });
 
   it('Ereignisse erscheinen zu ihrer Spielzeit, alle Tore werden freigegeben', () => {

@@ -17,7 +17,9 @@ function dbTeam(seed: string, control: 'human' | 'ai', manager: string | null): 
 }
 
 const finished: Array<{ id: string; result: MatchResult }> = [];
-const checkpoints: Array<{ tick: number; data: unknown }> = [];
+const checkpoints: Array<{ f: string; tick: number; data: unknown }> = [];
+/** letzter Checkpoint einer bestimmten Partie (Räume früherer Tests laufen parallel weiter) */
+const lastCheckpoint = (f: string) => checkpoints.filter((c) => c.f === f).at(-1)!;
 const users: Record<string, string> = { 'token-home-xxxx': 'u-home', 'token-away-xxxx': 'u-away', 'token-fan-xxxxx': 'u-fan' };
 let stored: DbSetup['checkpoint'] = null;
 const backend: Backend = {
@@ -37,7 +39,7 @@ const backend: Backend = {
       stadium: anthem ? { name: 'S', capacity: 30000, design: {}, attendance: 20000, fans: { audio: { anthem } } } : null,
       checkpoint: f === 'resume' ? stored : null } as DbSetup;
   },
-  async checkpoint(f, tick, data) { if (!f.startsWith('league-')) checkpoints.push({ tick, data }); },
+  async checkpoint(f, tick, data) { if (!f.startsWith('league-')) checkpoints.push({ f, tick, data }); },
   async finish(id, result) { finished.push({ id, result }); },
   async pendingFixtures() { return []; },
   async isMember() { return true; },
@@ -152,6 +154,41 @@ describe('Match-Server (echte WebSocket-Clients)', () => {
     home.ws.close(); away.ws.close();
   });
 
+  it('Tempo gegen die KI: Manager beschleunigt sofort, Zuschauer nicht', async () => {
+    const home = await connect('token-home-xxxx', 'league-ai-tempo');
+    const fan = await connect('token-fan-xxxxx', 'league-ai-tempo');
+    const ih = await home.wait((m) => m.t === 'init');
+    await fan.wait((m) => m.t === 'init');
+    expect(ih.tempo).toBe(1);
+    fan.send({ t: 'tempo', value: 4 });
+    expect((await fan.wait((m) => m.t === 'error')).message).toMatch(/Zuschauer/);
+    home.send({ t: 'tempo', value: 4 });
+    expect((await fan.wait((m) => m.t === 'tempo' && m.value === 4)).needed).toEqual(['home']);
+    home.send({ t: 'tempo', value: 1 });
+    await fan.wait((m) => m.t === 'tempo' && m.value === 1);
+    home.ws.close(); fan.ws.close();
+  });
+
+  it('Tempo zwischen zwei Managern: beschleunigen nur gemeinsam, verlangsamen allein', async () => {
+    const home = await connect('token-home-xxxx', 'league-tempo-mp');
+    const away = await connect('token-away-xxxx', 'league-tempo-mp');
+    await home.wait((m) => m.t === 'init'); await away.wait((m) => m.t === 'init');
+    home.send({ t: 'tempo', value: 4 });
+    const v = await away.wait((m) => m.t === 'tempo' && m.votes?.home === 4);
+    expect(v.value).toBe(1);
+    expect(v.needed).toEqual(['home', 'away']);
+    away.send({ t: 'tempo', value: 2 });
+    expect((await home.wait((m) => m.t === 'tempo' && m.value > 1)).value).toBe(2);
+    away.send({ t: 'tempo', value: 1 });
+    await home.wait((m) => m.t === 'tempo' && m.value === 1 && Object.keys(m.votes).length === 0);
+    // Manager geht: ein offener Wunsch des anderen gilt dann sofort
+    home.send({ t: 'tempo', value: 2 });
+    await away.wait((m) => m.t === 'tempo' && m.votes?.home === 2);
+    away.ws.close();
+    await home.wait((m) => m.t === 'tempo' && m.value === 2);
+    home.ws.close();
+  });
+
   it('lehnt fremde Origins und ungültige Tokens ab', async () => {
     await expect(connect('token-home-xxxx', 'f0', 'http://evil.test')).rejects.toThrow();
     const c = await connect('token-unknown-x', 'f0');
@@ -201,13 +238,13 @@ describe('Match-Server (echte WebSocket-Clients)', () => {
     expect(endH.result.score).toEqual(endF.result.score);
     expect(endH.saved).toBe(true);
     expect(finished.find((f) => f.id === 'f1')!.result.score).toEqual(endH.result.score);
-    expect(checkpoints.length).toBeGreaterThan(5);
+    expect(checkpoints.filter((c) => c.f === 'f1').length).toBeGreaterThan(5);
     // Beide Manager und der Zuschauer erhalten denselben Bildstrom
     const sig = (c: Conn) => c.msgs.filter((m) => m.t === 'frame' && m.s.tick > 400 && m.s.tick < 2000).map((m) => `${m.s.tick}:${m.s.score}:${m.s.ball}`).join('|');
     expect(sig(home).length).toBeGreaterThan(0);
     expect(sig(home)).toBe(sig(fan));
     // Protokoll enthält den Profilwechsel und den Automatik-Wechsel
-    const last = checkpoints.at(-1)!.data as { log: Array<{ cmd: { kind: string } }> };
+    const last = lastCheckpoint('f1').data as { log: Array<{ cmd: { kind: string } }> };
     expect(last.log.some((r) => r.cmd.kind === 'profile')).toBe(true);
     expect(last.log.some((r) => r.cmd.kind === 'autopilot')).toBe(true);
     for (const c of [home, away2, fan]) c.ws.close();
@@ -236,7 +273,7 @@ describe('Match-Server (echte WebSocket-Clients)', () => {
     expect(first.ok).toBe(true);
     // Angenommener Befehl wird zeitnah gesichert (Neustart verliert keinen Wechsel)
     await new Promise((r) => setTimeout(r, 300));
-    const last = checkpoints.at(-1)!.data as { log: Array<{ cmd: { kind: string } }> };
+    const last = lastCheckpoint('f-reco').data as { log: Array<{ cmd: { kind: string } }> };
     expect(last.log.some((r) => r.cmd.kind === 'sub')).toBe(true);
     a.send({ t: 'cmd', id: 5, cmd });
     await a.wait((m) => m.t === 'ack' && m.id === 5 && m.dup === true);
@@ -262,7 +299,7 @@ describe('Match-Server (echte WebSocket-Clients)', () => {
   });
 
   it('setzt eine Partie nach Neustart aus dem Checkpoint exakt fort', async () => {
-    stored = checkpoints.find((c) => c.tick >= 800)!.data as DbSetup['checkpoint'];
+    stored = checkpoints.find((c) => c.f === 'f1' && c.tick >= 800)!.data as DbSetup['checkpoint'];
     const c = await connect('token-home-xxxx', 'resume');
     const init = await c.wait((m) => m.t === 'init');
     expect(init.status).toBe('running');

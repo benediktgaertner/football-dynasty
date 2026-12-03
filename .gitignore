@@ -17,3 +17,7 @@ assets/crowd-raw/**/*.aif*
 .claude/state/
 .claude/settings.local.json
 apps/web/test-results/
+
+# Mixamo-Quelldateien (groß, liegen nur lokal; siehe docs/MATCH_3D.md)
+assets/mixamo/
+*.blend1

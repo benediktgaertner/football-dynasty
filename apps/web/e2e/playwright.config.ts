@@ -21,7 +21,7 @@ export default defineConfig({
     viewport: { width: 1100, height: 900 },
     launchOptions: {
       executablePath: chrome,
-      args: ['--autoplay-policy=no-user-gesture-required', '--use-fake-ui-for-media-stream', '--mute-audio'],
+      args: ['--autoplay-policy=no-user-gesture-required', '--use-fake-ui-for-media-stream', '--mute-audio', '--ignore-gpu-blocklist', '--enable-unsafe-swiftshader'], // WebGL (3D-Ansicht) auch ohne GPU
     },
   },
   webServer: [

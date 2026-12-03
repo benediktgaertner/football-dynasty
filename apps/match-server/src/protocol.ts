@@ -24,6 +24,8 @@ export const clientMessageSchema = z.discriminatedUnion('t', [
   /** Einlauf: gemessene Länge der Heimhymne (nur Heim-Manager, nur falls nicht gespeichert) */
   z.object({ t: z.literal('anthem'), durationMs: z.number().int().min(1000).max(900_000) }),
   z.object({ t: z.literal('cmd'), id: z.number().int().nonnegative(), cmd: engineCommandSchema }),
+  /** Wiedergabetempo (1×, 2×, 4×): gegen die KI sofort, zwischen zwei Managern Beschleunigen nur gemeinsam */
+  z.object({ t: z.literal('tempo'), value: z.union([z.literal(1), z.literal(2), z.literal(4)]) }),
   z.object({ t: z.literal('ping') }),
 ]);
 export type ClientMessage = z.infer<typeof clientMessageSchema>;

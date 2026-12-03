@@ -7,6 +7,7 @@ import { renderChoreoLayer, renderFanLayers, renderStadiumLayer, stadiumMargin }
 import { autoFanCulture, awayFlagSpots, drawFlag, flagSpots, renderAwayBanner, renderChoreoDesign, renderUltrasLayer, type FlagSpot } from '../../lib/fanArt';
 import type { FlagDesign, MatchEvent, UltraGroup } from '../../lib/matchClient';
 import type { MatchSound } from '../../lib/fanAudio';
+import { createMatchFeed } from '../../lib/matchFeed';
 
 /** Dauer der Einlaufzeremonie (muss zum Match-Server passen: WALKOUT_MS) */
 export const WALKOUT_MS = 20_000;
@@ -99,9 +100,8 @@ export function MatchPitch({ client, teams, homeColor, awayColor, highlight, sta
     let layerKey = '';
     let raf = 0;
     // Ereignisse im Takt der Darstellung (Ton + Einblendungen am Spieler), jedes genau einmal
-    const evState = { idx: -1, lastKind: null as string | null, out: false, lastT: performance.now(), lastBx: null as number | null, vx: 0 };
+    const feed = createMatchFeed(teams);
     const overlays: Array<{ kind: string; id: string | null; name: string; until: number; start: number }> = [];
-    const homeGkId = teams.home.players.find((p) => p.position === 'GK')?.id ?? null;
     const OVERLAY = new Set(['yellow', 'second_yellow', 'red', 'injury', 'offside', 'goal']);
     let celebration: { side: 'home' | 'away'; scorer: string | null; start: number; end: number | null; cx: number; cy: number } | null = null;
     // Diagnose für E2E-Tests (nur wenn die Testumgebung window.__fdDebug setzt)
@@ -262,16 +262,10 @@ export function MatchPitch({ client, teams, homeColor, awayColor, highlight, sta
       const sp = st.setPiece;
       debugPitch({ mode: celebration ? 'celebration' : 'play', choreo: choreoPlayer?.lastDrawn ?? null, view: { s, ox, oy, dpr }, minute, score: st.score, tick: st.tick, ball: st.ball });
       {
-        const evs = client.state.events as MatchEvent[];
         const nowMs = performance.now();
-        const dt = Math.min(0.25, (nowMs - evState.lastT) / 1000); evState.lastT = nowMs;
-        if (evState.idx > evs.length) evState.idx = -1; // Ereignisprotokoll wurde zurückgesetzt (Server-Neustart)
-        if (evState.idx < 0) { const i = evs.findIndex((e) => e.tick > st.tick); evState.idx = i < 0 ? evs.length : i; }
-        const [bx0, by0, bz0] = st.ball;
-        while (evState.idx < evs.length && evs[evState.idx]!.tick <= st.tick) {
-          const e = evs[evState.idx++]!;
-          if (st.minute - e.minute > 1) continue; // übersprungene Passage: nicht nachholen
-          // Torjubel: Torschütze läuft zur Eckfahne, Mitspieler springen um ihn herum – bis zum Wiederanstoß
+        // Ereignisse/Ton im Takt der Darstellung; Torjubel und Einblendungen am Spieler zeichnet nur die 2D-Ansicht
+        feed(st, client.state.events as MatchEvent[], sound, (e) => {
+          const [bx0] = st.ball;
           if (e.type === 'goal' && e.side && (e.side === 'home' || e.side === 'away')) {
             const sc = e.playerId ? st.players.get(e.playerId) : undefined;
             const sx = sc?.[0] ?? (bx0 > L / 2 ? L - 8 : 8), sy = sc?.[1] ?? W / 2;
@@ -279,32 +273,7 @@ export function MatchPitch({ client, teams, homeColor, awayColor, highlight, sta
           }
           if (e.type === 'kickoff' && e.side && celebration && celebration.end === null) celebration.end = nowMs;
           if (OVERLAY.has(e.type)) overlays.push({ kind: e.type, id: e.playerId ?? null, name: e.playerId ? (info.get(e.playerId)?.name ?? '') : '', start: nowMs, until: nowMs + (e.type === 'goal' ? 2200 : 1700) });
-          const sideNet = (bx0 < 1.6 || bx0 > L - 1.6) && Math.abs(by0 - W / 2) > 3.7 && Math.abs(by0 - W / 2) < 6.5 && bz0 < 2.5;
-          sound?.event(e as { tick: number; type: string; side: 'home' | 'away' | null; xg?: number }, { homeScore: st.score[0], awayScore: st.score[1], minute: st.minute, ballOutsideNet: sideNet });
-        }
-        if (sound) {
-          const k = st.ballKind ?? null;
-          if (k && k !== evState.lastKind && k !== 'set_piece') sound.kick(k === 'shot' ? 'shot' : 'pass');
-          evState.lastKind = k;
-          const out = bx0 < -0.4 || bx0 > L + 0.4 || by0 < -0.4 || by0 > W + 0.4;
-          if (out && !evState.out) sound.outOfPlay();
-          evState.out = out;
-          // Sichtbare Spielsituation für die Zuschauer: Ballbesitz, Abstand zum Tor, Strafraum, Tempo nach vorn
-          const car = st.carrier ? info.get(st.carrier) : null;
-          const gk = homeGkId ? st.players.get(homeGkId) : undefined;
-          const homeAttacksRight = !(gk && gk[0] > L / 2);
-          const side = car?.side === 'home' || car?.side === 'away' ? car.side : null;
-          const dirRight = side === 'home' ? homeAttacksRight : !homeAttacksRight;
-          const toGoal = side ? (dirRight ? L - bx0 : bx0) : 52;
-          const vx = evState.lastBx === null ? 0 : (bx0 - evState.lastBx) / Math.max(0.016, dt);
-          evState.lastBx = bx0;
-          evState.vx = evState.vx * 0.8 + vx * 0.2;
-          sound.frame(dt, {
-            possession: side, toGoal, inBox: !!side && toGoal < 16.5 && Math.abs(by0 - W / 2) < 20.16,
-            forward: side ? (dirRight ? evState.vx : -evState.vx) : 0,
-            minute: st.minute, homeScore: st.score[0], awayScore: st.score[1],
-          });
-        }
+        });
       }
       const sinceCut = performance.now() - client.cutAt;
       if (sinceCut < 50) trail.length = 0;

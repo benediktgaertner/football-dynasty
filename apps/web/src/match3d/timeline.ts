@@ -1,0 +1,199 @@
+/**
+ * Zeitleiste der 3D-Ansicht: Bildverlauf des Match-Servers (alle 2 Ticks ein Snapshot) als tickgenaue
+ * Funktion der Zeit. Die Darstellung läuft einige Ticks hinter dem neuesten Bild her (Vorlauf für
+ * Ausholbewegungen vor dem Ballkontakt) und folgt dem Server-Tempo (1×/2×/4×) ohne eigene Uhr.
+ */
+import type { FlightInfo, Snapshot, TouchKind } from '../lib/matchClient';
+
+export interface Frame { at: number; s: Snapshot; scene: number }
+/** Quelle der Bilder: MatchClient oder ein vorbereitetes Szenario */
+export interface FrameSource { history: Frame[] }
+export interface Touch { tick: number; id: string; kind: TouchKind }
+
+/** Vorlauf in Ticks: so weit liegt die Darstellung hinter dem neuesten Bild */
+export const LEAD_TICKS = 8;
+export const TICK_S = 0.1;
+
+export class Timeline {
+  readonly flights = new Map<number, FlightInfo>();
+  readonly touches: Touch[] = [];
+  private seenTouch = new Set<string>();
+  private lastRef: Frame | null = null;
+  frames: Frame[] = [];
+
+  constructor(private src: FrameSource) {}
+
+  /** Neue Bilder übernehmen (Flüge und Kontakte sammeln) */
+  sync(): void {
+    const h = this.src.history;
+    this.frames = h;
+    // ab dem zuletzt verarbeiteten Bild weiterlesen (Verlauf wird vorn gekürzt oder nach Wiederverbindung neu begonnen)
+    let from = 0;
+    if (this.lastRef) { const i = h.lastIndexOf(this.lastRef); from = i >= 0 ? i + 1 : 0; }
+    this.lastRef = h[h.length - 1] ?? null;
+    for (let i = from; i < h.length; i++) {
+      const s = h[i]!.s;
+      if (s.flight) this.flights.set(s.flight.id, s.flight);
+      for (const [tick, id, kind] of s.touches ?? []) {
+        const k = `${tick}|${id}|${kind}`;
+        if (this.seenTouch.has(k)) continue;
+        this.seenTouch.add(k);
+        this.touches.push({ tick, id, kind });
+      }
+    }
+    if (this.touches.length > 400) {
+      const drop = this.touches.splice(0, this.touches.length - 300);
+      for (const t of drop) this.seenTouch.delete(`${t.tick}|${t.id}|${t.kind}`);
+    }
+    if (this.flights.size > 120) { const keys = [...this.flights.keys()].sort((a, b) => a - b); for (const k of keys.slice(0, keys.length - 80)) this.flights.delete(k); }
+    this.touches.sort((a, b) => a.tick - b.tick);
+  }
+
+  get lastTick(): number { return this.frames.length ? this.frames[this.frames.length - 1]!.s.tick : 0; }
+  get firstTick(): number { return this.frames.length ? this.frames[0]!.s.tick : 0; }
+
+  /** Index des letzten Bildes mit tick ≤ T */
+  index(T: number): number {
+    const f = this.frames;
+    let lo = 0, hi = f.length - 1;
+    if (hi < 0) return -1;
+    if (f[0]!.s.tick > T) return 0;
+    while (lo < hi) { const mid = (lo + hi + 1) >> 1; if (f[mid]!.s.tick <= T) lo = mid; else hi = mid - 1; }
+    return lo;
+  }
+
+  frameAt(T: number): Frame | null { const i = this.index(T); return i >= 0 ? this.frames[i]! : null; }
+
+  /** Spielerposition zum (gebrochenen) Tick T: Catmull-Rom über die Bilder, ohne über Schnitte zu glätten */
+  playerPos(id: string, T: number, out: [number, number] = [0, 0]): [number, number] | null {
+    const f = this.frames;
+    const i = this.index(T);
+    if (i < 0) return null;
+    const a = f[i]!, b = f[Math.min(f.length - 1, i + 1)]!;
+    const pa = find(a.s, id), pb = find(b.s, id);
+    if (!pa) return pb ? (out[0] = pb[0], out[1] = pb[1], out) : null;
+    // Schnitt: nur wer wirklich versetzt wurde, springt (wer sichtbar weiterläuft, wird weiter geglättet)
+    const cut = (x: [number, number] | null, y: [number, number] | null) => !x || !y || Math.hypot(x[0] - y[0], x[1] - y[1]) > 2.5;
+    if (!pb || b === a || (b.scene !== a.scene && cut(pa, pb))) { out[0] = pa[0]; out[1] = pa[1]; return out; }
+    const span = b.s.tick - a.s.tick;
+    const k = span > 0 ? Math.max(0, Math.min(1, (T - a.s.tick) / span)) : 0;
+    const p0c = i > 0 ? find(f[i - 1]!.s, id) : null;
+    const p3c = i + 2 < f.length ? find(f[i + 2]!.s, id) : null;
+    const p0f = p0c && !cut(p0c, pa) ? p0c : null;
+    const p3f = p3c && !cut(p3c, pb) ? p3c : null;
+    const p0 = p0f ?? pa, p3 = p3f ?? pb;
+    out[0] = cr(p0[0], pa[0], pb[0], p3[0], k);
+    out[1] = cr(p0[1], pa[1], pb[1], p3[1], k);
+    return out;
+  }
+
+  /** Geschwindigkeit (m/s) aus der Positionsänderung um T */
+  playerVel(id: string, T: number, out: [number, number] = [0, 0]): [number, number] {
+    const a = this.playerPos(id, T - 1, [0, 0]), b = this.playerPos(id, T + 1, [0, 0]);
+    if (!a || !b) { out[0] = 0; out[1] = 0; return out; }
+    out[0] = (b[0] - a[0]) / (2 * TICK_S); out[1] = (b[1] - a[1]) / (2 * TICK_S);
+    // Schnitt (Neuaufstellung): keine Fantasiegeschwindigkeit
+    if (Math.hypot(out[0], out[1]) > 12) { out[0] = 0; out[1] = 0; }
+    return out;
+  }
+
+  /** Serverball (linear zwischen den Bildern) */
+  ball(T: number, out: [number, number, number] = [0, 0, 0]): [number, number, number] {
+    const f = this.frames;
+    const i = this.index(T);
+    if (i < 0) return out;
+    const a = f[i]!, b = f[Math.min(f.length - 1, i + 1)]!;
+    const span = b.s.tick - a.s.tick;
+    const k = span > 0 && b.scene === a.scene ? Math.max(0, Math.min(1, (T - a.s.tick) / span)) : 0;
+    out[0] = a.s.ball[0] + (b.s.ball[0] - a.s.ball[0]) * k;
+    out[1] = a.s.ball[1] + (b.s.ball[1] - a.s.ball[1]) * k;
+    out[2] = (a.s.ball[2] ?? 0) + ((b.s.ball[2] ?? 0) - (a.s.ball[2] ?? 0)) * k;
+    return out;
+  }
+
+  carrierAt(T: number): string | null {
+    const fr = this.frameAt(T);
+    return fr?.s.carrier ?? null;
+  }
+
+  /** Flug, der zum Tick T läuft (t0 ≤ T < t1) */
+  flightAt(T: number): FlightInfo | null {
+    let best: FlightInfo | null = null;
+    for (const f of this.flights.values()) if (f.t0 <= T && T < f.t1 && (!best || f.t0 > best.t0)) best = f;
+    return best;
+  }
+
+  /** Letzter Flug, der vor T geendet hat (innerhalb von maxAge Ticks) */
+  lastFlightBefore(T: number, maxAge = 30): FlightInfo | null {
+    let best: FlightInfo | null = null;
+    for (const f of this.flights.values()) if (f.t1 <= T && T - f.t1 <= maxAge && (!best || f.t1 > best.t1)) best = f;
+    return best;
+  }
+
+  /** Nächster Flug, der nach T (höchstens maxAhead Ticks später) beginnt */
+  nextFlightAfter(T: number, maxAhead = 8): FlightInfo | null {
+    let best: FlightInfo | null = null;
+    for (const f of this.flights.values()) if (f.t0 > T && f.t0 - T <= maxAhead && (!best || f.t0 < best.t0)) best = f;
+    return best;
+  }
+
+  touchesIn(t0: number, t1: number): Touch[] {
+    const out: Touch[] = [];
+    for (const t of this.touches) if (t.tick >= t0 && t.tick <= t1) out.push(t);
+    return out;
+  }
+
+  /** Letzter Kontakt eines Spielers bis T */
+  lastTouchOf(id: string, T: number): Touch | null {
+    for (let i = this.touches.length - 1; i >= 0; i--) { const t = this.touches[i]!; if (t.tick <= T && t.id === id) return t; }
+    return null;
+  }
+}
+
+function find(s: Snapshot, id: string): [number, number] | null {
+  for (const p of s.players) if (p[0] === id) return [p[1], p[2]];
+  return null;
+}
+
+function cr(p0: number, p1: number, p2: number, p3: number, t: number): number {
+  // zentripetal genügt hier nicht: gleichmäßige Abstände (2 Ticks) ⇒ uniforme Catmull-Rom-Spline
+  const t2 = t * t, t3 = t2 * t;
+  return 0.5 * (2 * p1 + (-p0 + p2) * t + (2 * p0 - 5 * p1 + 4 * p2 - p3) * t2 + (-p0 + 3 * p1 - 3 * p2 + p3) * t3);
+}
+
+/**
+ * Renderuhr in Ticks: läuft LEAD_TICKS hinter dem neuesten Bild, im gemessenen Server-Tempo.
+ * Pausen (Halbzeit, Torjubel) halten die Uhr an, weil keine neuen Bilder kommen.
+ */
+export class RenderClock {
+  tick = -1;
+  private rate = 0.01; // Ticks je ms
+  private lastNow = 0;
+  /** Zeitlupe (z. B. 0,5) – nur lokal, holt danach wieder auf */
+  slow = 1;
+
+  update(now: number, tl: Timeline, lead = LEAD_TICKS): number {
+    const f = tl.frames;
+    if (!f.length) return this.tick;
+    const last = f[f.length - 1]!;
+    // Tempo aus den letzten Bildabständen schätzen (Median, robust gegen Pausen)
+    const rates: number[] = [];
+    for (let i = Math.max(1, f.length - 10); i < f.length; i++) {
+      const dt = f[i]!.at - f[i - 1]!.at, dk = f[i]!.s.tick - f[i - 1]!.s.tick;
+      if (dt > 5 && dk > 0 && dk <= 4) rates.push(dk / dt);
+    }
+    if (rates.length >= 3) { rates.sort((a, b) => a - b); this.rate = rates[rates.length >> 1]!; }
+    const ext = Math.min(2, Math.max(0, (now - last.at) * this.rate));
+    const target = last.s.tick + ext - lead;
+    const dt = this.lastNow ? Math.min(250, now - this.lastNow) : 0;
+    this.lastNow = now;
+    if (this.tick < 0 || Math.abs(target - this.tick) > 40) { this.tick = Math.max(f[0]!.s.tick, target); return this.tick; }
+    const err = target - this.tick;
+    const gain = Math.max(0.25, Math.min(2.5, 1 + err * 0.15));
+    this.tick += dt * this.rate * gain * this.slow;
+    if (this.tick > target + 0.5) this.tick = target + 0.5;
+    return this.tick;
+  }
+
+  get ticksPerSecond(): number { return this.rate * 1000; }
+}

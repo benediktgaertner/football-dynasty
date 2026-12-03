@@ -8,8 +8,8 @@ import {
 
 /**
  * Wiedergabe: Die komplette Partie wird durchgehend gezeigt – ohne Szenensprünge.
- * Je Tick 0,1 s Bewegungszeit, abgespielt mit 2-facher Geschwindigkeit (50 ms Echtzeit je Tick).
- * Die Spieluhr läuft unabhängig davon schneller (1,5 s je Tick ⇒ ca. 90 s Echtzeit je Halbzeit).
+ * Je Tick 0,1 s Bewegungszeit, abgespielt in Echtzeit (100 ms je Tick, Tempo 2×/4× über den Raum).
+ * Die Spieluhr läuft unabhängig davon schneller (1,5 s je Tick ⇒ ca. 3 min Echtzeit je Halbzeit).
  *
  * Die Engine rechnet im Gleichschritt mit der Anzeige: Was gezeigt wird, ist der aktuelle Zustand,
  * und jeder Eingriff (Taktik, Wechsel) wirkt ab dem nächsten Tick. Alle Clients bekommen denselben
@@ -28,7 +28,7 @@ const FRAME_EVERY = 2; // jeder 2. Tick ⇒ 10 Bilder je Sekunde
 const HALFTIME_MS = 3000;
 /**
  * Torjubel: nach einem Tor hält die Übertragung kurz an (Jubelbild beim Client). Zusammen mit der
- * Unterbrechung der Engine bis zum Wiederanstoß (60 Ticks ⇒ 3 s) dauert die Sequenz ≈ 4,5 s Echtzeit.
+ * Unterbrechung der Engine bis zum Wiederanstoß (60 Ticks ⇒ 6 s) dauert die Sequenz ≈ 7,5 s Echtzeit.
  * Die Simulation selbst (Ticks, Zufall, Spieluhr) bleibt unverändert.
  */
 export const GOAL_HOLD_MS = 1500;

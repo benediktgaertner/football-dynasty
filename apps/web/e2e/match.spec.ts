@@ -165,13 +165,13 @@ test.describe('Einlauf & Hymne überspringen', () => {
 
 test.describe('Torjubel', () => {
   for (const [name, side] of [['goal-home-ai', 'home'], ['goal-away-ai', 'away']] as const) {
-    test(`${side === 'home' ? 'Heimtor' : 'Auswärtstor'}: ≈ 4–5 s Jubel, endet mit dem Wiederanstoß`, async ({ page }) => {
+    test(`${side === 'home' ? 'Heimtor' : 'Auswärtstor'}: ≈ 7–8 s Jubel, endet mit dem Wiederanstoß`, async ({ page }) => {
       await open(page, fx(name));
       await waitWalkout(page);
       await page.getByTestId('skip-walkout').click();
       await page.waitForFunction(() => (window as any).__fd.state().status === 'running');
       // auf das Tor warten
-      await page.waitForFunction(() => (window as any).__fd.state().events.some((e: any) => e.type === 'goal'), null, { timeout: 40_000 });
+      await page.waitForFunction(() => (window as any).__fd.state().events.some((e: any) => e.type === 'goal'), null, { timeout: 70_000 });
       const tGoal = Date.now();
       // sofort: Jubelbild und Jubel-Pegel
       await page.waitForFunction(() => (window as any).__fd.pitch()?.mode === 'celebration', null, { timeout: 1500 });
@@ -180,11 +180,11 @@ test.describe('Torjubel', () => {
       if (side === 'home') { expect(during.home).toBeGreaterThan(0.85); } else { expect(during.home).toBeLessThan(0.3); expect(during.away).toBeGreaterThan(0.5); } // Heimfans verstummen nach dem Gegentor über ≈ 0,8 s (Audio-Balancing: keine plötzlichen Sprünge)
       const m1 = await mix(page);
       expect(m1.roars).toBe(1);
-      // Wiederanstoß nach ≈ 4–5 s
-      await page.waitForFunction(() => (window as any).__fd.state().events.some((e: any, i: number, a: any[]) => e.type === 'kickoff' && e.side && a.findIndex((x: any) => x.type === 'goal') < i), null, { timeout: 8000 });
+      // Wiederanstoß nach ≈ 7–8 s (Echtzeit: Jubel, Rückweg, Anstoß)
+      await page.waitForFunction(() => (window as any).__fd.state().events.some((e: any, i: number, a: any[]) => e.type === 'kickoff' && e.side && a.findIndex((x: any) => x.type === 'goal') < i), null, { timeout: 12_000 });
       const pause = (Date.now() - tGoal) / 1000;
-      expect(pause).toBeGreaterThanOrEqual(3.6);
-      expect(pause).toBeLessThanOrEqual(5.6);
+      expect(pause).toBeGreaterThanOrEqual(6.4);
+      expect(pause).toBeLessThanOrEqual(9);
       // Jubel vorbei: kein Jubelsound mehr, Jubelbild beendet, Kulisse folgt wieder dem Spiel
       await page.waitForTimeout(900);
       const after = await mix(page);
@@ -194,14 +194,14 @@ test.describe('Torjubel', () => {
       const s2 = await snd(page);
       expect(s2.busy).toBe(false);
       await page.waitForTimeout(2500);
-      // (nur, wenn inzwischen kein weiteres Tor gefallen ist – 1 Spielminute ≈ 2 s)
+      // (nur, wenn inzwischen kein weiteres Tor gefallen ist – 1 Spielminute ≈ 4 s)
       if ((await st(page)).events.filter((e: any) => e.type === 'goal').length === 1) expect((await snd(page)).home).toBeLessThan(0.86);
       // Spiel läuft ohne zusätzliche Verzögerung weiter
       // (nur messen, wenn in der Messzeit kein weiteres Tor fällt)
       const g0 = (await st(page)).events.filter((e: any) => e.type === 'goal').length;
       const p1 = await pitch(page); await page.waitForTimeout(2000); const p2 = await pitch(page);
       const g1 = (await st(page)).events.filter((e: any) => e.type === 'goal').length;
-      if (g1 === g0 && p1.mode === 'play' && p2.mode === 'play') expect(p2.tick - p1.tick).toBeGreaterThanOrEqual(30); // 20 Ticks/s
+      if (g1 === g0 && p1.mode === 'play' && p2.mode === 'play') expect(p2.tick - p1.tick).toBeGreaterThanOrEqual(15); // 10 Ticks/s (Echtzeit)
     });
   }
 });
@@ -384,7 +384,7 @@ test.describe('KI-Fankurve (echte Stadionaufnahmen)', () => {
       await waitWalkout(page);
       await page.getByTestId('skip-walkout').click();
       await page.waitForFunction(() => (window as any).__fd.state().status === 'running');
-      await page.waitForFunction(() => (window as any).__fd.state().events.some((e: any) => e.type === 'goal'), null, { timeout: 40_000 });
+      await page.waitForFunction(() => (window as any).__fd.state().events.some((e: any) => e.type === 'goal'), null, { timeout: 70_000 });
       await page.waitForFunction(() => (window as any).__fd.mixer().tracks.events.some((t: string) => t.startsWith('goal:')), null, { timeout: 1500 });
       const m = await mix(page);
       const goalClip = m.history.filter((x: any) => x.category === 'goal');
@@ -397,7 +397,7 @@ test.describe('KI-Fankurve (echte Stadionaufnahmen)', () => {
       if (side === 'away') expect(m.tracks.home).toEqual([]);
       else { const ducks: number[] = []; for (let i = 0; i < 6; i++) { await page.waitForTimeout(250); ducks.push(Math.round((await mix(page)).duckNow.home * 100) / 100); } expect(Math.min(...ducks), `geplantes Ducking (Heim) je 250 ms: ${ducks.join(' ')}`).toBeLessThan(0.5); } // geplanter Pegel (Modell); AudioParam.value ist ohne anliegenden Ton nicht aktuell
       expect(m.history.filter((x: any) => (x.channel === 'home' || x.channel === 'away') && x.t > m.history.find((g: any) => g.category === 'goal').t)).toEqual([]);
-      await page.waitForFunction(() => (window as any).__fd.state().events.some((e: any, i: number, a: any[]) => e.type === 'kickoff' && e.side && a.findIndex((x: any) => x.type === 'goal') < i), null, { timeout: 8000 });
+      await page.waitForFunction(() => (window as any).__fd.state().events.some((e: any, i: number, a: any[]) => e.type === 'kickoff' && e.side && a.findIndex((x: any) => x.type === 'goal') < i), null, { timeout: 12_000 });
       await page.waitForTimeout(1000);
       const after = await mix(page);
       expect(after.tracks.events.filter((t: string) => t.startsWith('goal:'))).toEqual([]);
@@ -472,7 +472,7 @@ test.describe('Verbindungsabbruch im Multiplayer', () => {
   async function expectSameEvents(a: Page, b: Page) {
     await a.waitForTimeout(600);
     // genug Ereignisse abwarten (Kickoff, Chancen …), damit der Vergleich aussagekräftig ist
-    await expect.poll(async () => Math.min((await evs(a)).length, (await evs(b)).length), { timeout: 30_000 }).toBeGreaterThanOrEqual(4);
+    await expect.poll(async () => Math.min((await evs(a)).length, (await evs(b)).length), { timeout: 50_000 }).toBeGreaterThanOrEqual(4);
     const [ea, eb] = [await evs(a), await evs(b)];
     const n = Math.min(ea.length, eb.length) - 1; // das letzte kann gerade erst eingetroffen sein
     expect(n).toBeGreaterThan(2);

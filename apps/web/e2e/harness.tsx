@@ -8,6 +8,7 @@ import { createRoot } from 'react-dom/client';
 import '../src/index.css';
 import { MatchClient, type MatchState } from '../src/lib/matchClient';
 import { MatchPitch } from '../src/components/match/MatchPitch';
+import { MatchStage } from '../src/components/match/MatchStage';
 import { WalkoutOverlay, useMatchAudio } from '../src/pages/Match';
 import { mixer } from '../src/lib/audioMixer';
 import type { HostAudioFile } from '../src/lib/fanAudio';
@@ -32,7 +33,7 @@ function App() {
     if (q.get('dis') === 'always') sound.sound.disapproval.setRandom(() => 0);
     if (q.get('events') === 'off') sound.sound.ignoreMatchEvents = true;
     w.__fd = {
-      state: () => ({ status: client.state.status, walkoutEndsAt: client.state.walkoutEndsAt, walkoutStartedAt: client.state.walkoutStartedAt,
+      state: () => ({ tempo: client.state.tempo, tick: client.state.latest?.tick ?? 0, minute: client.state.latest?.minute ?? 0, score: client.state.latest?.score ?? null, status: client.state.status, walkoutEndsAt: client.state.walkoutEndsAt, walkoutStartedAt: client.state.walkoutStartedAt,
         skip: client.state.walkoutSkip, events: (client.state.events as Array<{ type: string; side: string | null; tick: number }>).map((e) => ({ type: e.type, side: e.side, tick: e.tick })) }),
       mixer: () => mixer.debug(),
       sound: () => ({ situation: sound.sound.situation, home: sound.sound.envelope.home, away: sound.sound.envelope.away, busy: sound.sound.envelope.busy,
@@ -44,6 +45,8 @@ function App() {
       inject: (e: { tick: number; type: string; side: 'home' | 'away' | null; xg?: number }, ctx: { homeScore: number; awayScore: number; minute: number }) => sound.sound.event(e, { ...ctx, ballOutsideNet: false }, 'test'),
       force: (f: { minute?: number; homeScore?: number; awayScore?: number } | null) => { sound.sound.forceState = f; },
       pitch: () => (window as unknown as { __fdPitch?: unknown }).__fdPitch ?? null,
+      /** 3D-Ansicht (Spielseite mit ?stage=1): gezeigter Tick, Bildrate, Spieler im Bild – null, wenn nicht aktiv */
+      view3d: () => { const h = (window as unknown as { __m3dMatch?: { tick: number; stats: unknown } }).__m3dMatch; return document.querySelector('[data-testid="match-3d-canvas"]') && h ? { tick: h.tick, ...(h.stats as object) } : null; },
       leave: () => { root.unmount(); },
       // Test-Hilfen für Verbindungsabbrüche und Befehle
       /** Socket hart schließen (wie ein Netzabbruch); after = Funktion, die nach dem Senden eines Befehls sofort trennt */
@@ -59,10 +62,16 @@ function App() {
   const teams = state.teams;
   return (
     <div style={{ position: 'relative', width: 960 }}>
-      <div style={{ aspectRatio: '1.45 / 1', width: 960 }}>
-        <MatchPitch client={client} teams={teams} homeColor={teams.home.color} awayColor={teams.away.color} stadium={state.stadium}
-          walkoutEndsAt={state.walkoutEndsAt} walkoutStartedAt={state.walkoutStartedAt} sound={sound.on ? sound.sound : null} />
-      </div>
+      {q.get('stage') === '1' ? (
+        // Spielbild der Match-Seite (3D-Start, Simulation/3D-Umschalter, Tempo)
+        <MatchStage client={client} state={state} teams={teams} homeColor={teams.home.color} awayColor={teams.away.color}
+          sound={sound.on ? sound.sound : null} mySide={state.role === 'home' || state.role === 'away' ? state.role : null} />
+      ) : (
+        <div style={{ aspectRatio: '1.45 / 1', width: 960 }}>
+          <MatchPitch client={client} teams={teams} homeColor={teams.home.color} awayColor={teams.away.color} stadium={state.stadium}
+            walkoutEndsAt={state.walkoutEndsAt} walkoutStartedAt={state.walkoutStartedAt} sound={sound.on ? sound.sound : null} />
+        </div>
+      )}
       {state.status === 'waiting' && state.walkoutEndsAt && (
         <WalkoutOverlay state={state} voted={voted} onSkip={() => { setVoted(true); client.skipWalkout(); }} sound={sound} />
       )}

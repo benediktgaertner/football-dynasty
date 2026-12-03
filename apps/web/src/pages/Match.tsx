@@ -3,7 +3,8 @@ import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore
 import { competitionTheme, type CompetitionRef } from '../lib/theme';
 import { Link, useParams } from 'react-router-dom';
 import { Button, Card, ErrorBanner, Pill, Shell, Spinner } from '../components/ui';
-import { MatchPitch, WALKOUT_MS, pitchAspect } from '../components/match/MatchPitch';
+import { WALKOUT_MS } from '../components/match/MatchPitch';
+import { MatchStage } from '../components/match/MatchStage';
 import { fanApi } from '../lib/fanApi';
 import { prefs } from '../lib/stadiumSound';
 import { CHANNELS, mixer, type Track } from '../lib/audioMixer';
@@ -46,7 +47,9 @@ export function Match() {
   useEffect(() => { if (worldId) void seasonApi.simulate(worldId); }, [worldId]);
   const [panel, setPanel] = useState(false);
   const [msg, setMsg] = useState<string | null>(null);
-  const banner = useBanner(state?.events ?? [], state?.teams ?? null);
+  // 2D: Einblendungen beim Eintreffen; 3D: wenn das (leicht verzögerte) Bild das Ereignis erreicht
+  const [is3d, setIs3d] = useState(true);
+  const { banner, push: pushBanner } = useBanner(state?.events ?? [], state?.teams ?? null, !is3d);
   // Hymne überspringen wird beim Match-Server abgestimmt: KI-Partie sofort, Multiplayer nur gemeinsam
   const [voted, setVoted] = useState(false);
   const skipWalkout = useCallback(() => { if (!client) return; setVoted(true); client.skipWalkout(); }, [client]);
@@ -105,9 +108,8 @@ export function Match() {
 
       <div className="mt-2 grid gap-2 lg:grid-cols-[minmax(0,1fr)_228px] xl:grid-cols-[minmax(0,1fr)_250px]">
         <div className="relative">
-          <div className="mx-auto w-full" style={{ aspectRatio: pitchAspect(state.stadium), maxHeight: 'calc(100vh - 220px)', maxWidth: `calc((100vh - 220px) * ${pitchAspect(state.stadium).replace(' / ', ' / ')})` }}>
-            <MatchPitch client={client} teams={teams} homeColor={homeColor} awayColor={awayColor} stadium={state.stadium} walkoutEndsAt={state.walkoutEndsAt} walkoutStartedAt={state.walkoutStartedAt} sound={sound.on ? sound.sound : null} />
-          </div>
+          <MatchStage client={client} state={state} teams={teams} homeColor={homeColor} awayColor={awayColor} sound={sound.on ? sound.sound : null} mySide={mySide}
+            onEvent3d={pushBanner} on3dChange={setIs3d} />
           {banner && banner.big && (
             <div key={banner.key} className="fd-banner pointer-events-none absolute left-1/2 top-[40%] text-center">
               <div className="rounded-2xl px-8 py-4 shadow-2xl" style={{ background: banner.color, color: readableTextColor(banner.color) }}>
@@ -195,26 +197,34 @@ function SkipBadge({ skip }: { skip: { from: number; to: number; at: number } | 
   );
 }
 
-/** Einblendungen: großes „TOR!“ und kurze Hinweise bei Großchancen, Paraden, Karten */
-function useBanner(events: MatchEvent[], teams: { home: RosterTeam; away: RosterTeam } | null) {
+/** Einblendungen: großes „TOR!“ und kurze Hinweise bei Großchancen, Paraden, Karten.
+ *  direct = beim Eintreffen zeigen (2D); sonst ruft die 3D-Ansicht push() im Takt ihres Bildes auf. */
+const BANNER_TYPES = new Set(['goal', 'save', 'chance', 'woodwork', 'red', 'second_yellow', 'penalty']);
+function useBanner(events: MatchEvent[], teams: { home: RosterTeam; away: RosterTeam } | null, direct: boolean) {
   const [banner, setBanner] = useState<{ key: number; big: boolean; text: string; color: string } | null>(null);
   const seen = useRef(-1);
-  useEffect(() => {
+  const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const show = useCallback((pick: MatchEvent) => {
     if (!teams) return;
-    if (seen.current < 0) { seen.current = events.length; return; }
-    if (events.length < seen.current) { seen.current = events.length; return; } // Server-Neustart: Protokoll neu aufgebaut
-    const fresh = events.slice(seen.current);
-    seen.current = events.length;
-    const pick = [...fresh].reverse().find((e) => ['goal', 'save', 'chance', 'woodwork', 'red', 'second_yellow', 'penalty'].includes(e.type));
-    if (!pick) return;
     const color = pick.side === 'away' ? teams.away.color : teams.home.color;
     const name = pick.playerId ? [...teams.home.players, ...teams.away.players].find((p) => p.id === pick.playerId)?.name : undefined;
     const big = pick.type === 'goal';
     setBanner({ key: pick.tick, big, text: big ? (name ?? '') : pick.text, color });
-    const t = setTimeout(() => setBanner(null), big ? 3500 : 2200);
-    return () => clearTimeout(t);
-  }, [events, teams]);
-  return banner;
+    if (timer.current) clearTimeout(timer.current);
+    timer.current = setTimeout(() => setBanner(null), big ? 3500 : 2200);
+  }, [teams]);
+  useEffect(() => () => { if (timer.current) clearTimeout(timer.current); }, []);
+  useEffect(() => {
+    if (!teams) return;
+    if (seen.current < 0 || !direct) { seen.current = events.length; return; }
+    if (events.length < seen.current) { seen.current = events.length; return; } // Server-Neustart: Protokoll neu aufgebaut
+    const fresh = events.slice(seen.current);
+    seen.current = events.length;
+    const pick = [...fresh].reverse().find((e) => BANNER_TYPES.has(e.type));
+    if (pick) show(pick);
+  }, [events, teams, direct, show]);
+  const push = useCallback((e: MatchEvent) => { if (BANNER_TYPES.has(e.type)) show(e); }, [show]);
+  return { banner, push };
 }
 
 function Scoreboard({ teams, homeColor, awayColor, score, minute, phase, status, connection, role, competition }: {

@@ -101,6 +101,7 @@ export function attachMatchServer(server: Server, backend: Backend, opts: { allo
       if (m.t === 'skip_walkout') return room.handleSkipWalkout(client);
       if (m.t === 'anthem') return room.handleAnthemDuration(client, m.durationMs);
       if (m.t === 'cmd') return room.handleCommand(client, m.id, m.cmd as MatchCommand);
+      if (m.t === 'tempo') return room.handleTempo(client, m.value);
     });
     ws.on('close', () => {
       clearTimeout(helloTimeout);
