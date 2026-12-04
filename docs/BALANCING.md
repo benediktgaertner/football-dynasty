@@ -111,3 +111,41 @@ Laufzeit 650 s auf 2 Kernen
 - **Kaderzusammensetzung zählt:** Teams mit gleichem Durchschnitt unterscheiden sich je nach Torwart, Abwehr
   und Abschlussstärke. Gewollt, denn Einzelattribute sollen wirken. Nach der Neugewichtung des Torwarts
   (45 % statt 100 % des Widerstands) ist dieser Effekt deutlich kleiner.
+
+## Update Dezember 2026: Freilaufen, Ballführer, Gegenpressing, Beschleunigung
+
+Neue Spielzüge in `packages/engine/src/engine.ts`, ohne Eingriff in Torniveau, Heimvorteil oder KI-Stärke:
+- **Körperausrichtung** je Spieler (`fu`/`fv`): Wer mit dem Rücken zum Tor annimmt, sieht Läufe in die Tiefe seltener
+  und spielt eher ab, legt ab oder dreht sich (Drehen mit Gegner im Rücken ist ein Zweikampf).
+- **Freilaufen im Aufbau** (`offerOptions`): Entgegenkommen bei Deckung, Anspielwinkel, Breite, Tiefenläufe der Spitzen.
+  Kurzer Aufbau ⇒ mehr Anspielstationen, langer/direkter Aufbau ⇒ mehr Tiefenläufe; Kreativität und Fitness wirken mit.
+- **Gegenpressing** (`onBallLost: counter_press`): Der nächste geeignete Spieler presst, der zweite sperrt den Passweg zum
+  nächsten Mitspieler, der dritte sichert; die Abwehrkette fällt bei freiem Ballführer zurück und rückt bei Druck auf.
+- **Beschleunigen/Abbremsen**: Beschleunigung nimmt mit dem Tempo ab, vor engen Richtungswechseln wird zuerst
+  abgebremst (≈ 7 m/s²), kurze Korrekturschritte höchstens 1,3 m/s.
+- Ausgleich: Fouls ×1,1 (`FOUL_SCALE`), weil durch das Abbremsen weniger Zweikämpfe mit hohem Tempo entstehen.
+
+Kontrolle (gleiche Seeds, alte Engine = Stand vor dem Paket):
+
+| Kennzahl (300 Spiele, 72 gegen 72) | vorher | nachher |
+|---|---|---|
+| Tore je Spiel | 3,05 | 3,21 |
+| xG je Team | 1,55 | 1,53 |
+| Schüsse / aufs Tor je Team | 8,86 / 3,62 | 8,86 / 3,68 |
+| Passquote | 91,0 % | 91,1 % |
+| Fouls / Gelbe je Team | 4,36 / 1,63 | 4,15 / 1,65 |
+| Heimsieg / Auswärtssieg | 45 % / 23 % | 47 % / 23 % |
+| Stark (76) gegen schwach (66): Sieg | 87 % | 89 % |
+| Neu: Freilaufen / Entgegenkommen / Breite / Tiefe je Team | – | 47,2 / 13,2 / 8,6 / 4,5 |
+| Neu: Aufdrehen / Ablegen je Team | – | 5,3 / 0,7 |
+
+| Siegquote des Stärkeren (`balance.mjs quick`, N = 160) | vorher | nachher |
+|---|---|---|
+| 0 OVR (Sieg/Remis/Niederlage) | 38,8 / 28,1 / 33,1 % | 32,5 / 25,6 / 41,9 % |
+| 3 OVR | 55,6 / 20,0 / 24,4 % | 53,1 / 28,1 / 18,8 % |
+| 5 OVR | 62,5 / 23,8 / 13,8 % | 63,1 / 21,9 / 15,0 % |
+| 10 OVR | 88,8 / 8,8 / 2,5 % | 89,4 / 7,5 / 3,1 % |
+
+Die Unterschiede liegen im Rauschen der Stichprobe (± 4 Prozentpunkte). Taktikwirkung, Freilaufen und Gegenpressing
+prüft `packages/engine/test/movement.test.ts`.
+

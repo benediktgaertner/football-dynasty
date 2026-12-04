@@ -21,7 +21,7 @@ Die Partie startet im Spielbild der Match-Seite in der **3D-TV-Ansicht**. „▦
 | Datei | Aufgabe |
 |---|---|
 | `MatchView3D.tsx` | Renderer, TV-Kamera, Bildschleife, Abblende bei Schnitten, Kennzahlen (fps, Draw Calls, Dreiecke, Schnitte) |
-| `timeline.ts` | Bildverlauf des Servers als tickgenaue Zeitfunktion; läuft `LEAD_TICKS = 8` Ticks hinter dem neuesten Bild (Vorlauf für Ausholbewegungen) und folgt dem Server-Tempo. Holt erst ab 4 fehlenden Ticks Vorlauf auf (`DRAIN_AFTER`) und regelt weich nach: gebündelt eintreffende Bilder erzeugen kein Stocken mehr |
+| `timeline.ts` | Bildverlauf des Servers als tickgenaue Zeitfunktion; läuft `LEAD_TICKS = 8` Ticks hinter dem neuesten Bild (Vorlauf für Ausholbewegungen) und folgt dem Server-Tempo. Schätzt das Tempo aus den letzten ≈ 1,2 s (robust gegen gebündelt eintreffende Bilder), baut den Vorlauf erst nach 360 ms ohne Bild ab (`DRAIN_AFTER_MS`) und regelt nach dem normalen Schritt weich nach: kein Stocken, Vorlauf ≈ 8 Ticks bei 5–60 fps und 1×–4× |
 | `director.ts` | Bewegungsregie: Laufzyklen im Gleichtakt, Abspieltempo = echte Geschwindigkeit; Aktionen werden so geplant, dass der Kontakt-Frame des Clips genau auf den Kontakt-Tick des Servers fällt |
 | `ball.ts` | Ballmodell: Flugbahnen zwischen den Kontaktpunkten am Körper, Dribbling, Ball in den Händen, freie Bälle und Abpraller |
 | `clipInfo.ts` | Auswertung je Statur: Kontaktpunkt (Fuß/Kopf/Hände) im Modellraum, Laufphase, Wurzelweg (Hechtsprung, Grätsche) |
@@ -162,13 +162,30 @@ python3 scripts/blender/make_faces.py
 | Gleiten des Standfußes über 6 m/s | 10,15 m/s | 0,78 m/s |
 | Gleiten des Standfußes 3–6 m/s | 5,14 m/s | 0,64 m/s |
 
+### Beschleunigen und Abbremsen (Engine, Stand Dezember 2026)
+
+- Beschleunigung nimmt mit dem Tempo ab (stark aus dem Stand, schwach nahe Höchsttempo); Antritt hängt von Schnelligkeit ab.
+- Vor engen Richtungswechseln (> ≈ 70°) wird zuerst geradeaus abgebremst (≈ 7 m/s²), dann neu beschleunigt.
+- Kurze Positionskorrekturen laufen höchstens 1,3 m/s: Sie werden als Gehen/Traben gezeigt, nie als Sprint.
+
+**Messung Dezember 2026** (`record3d.mjs --gait`, Seed m3d-1, 15 Spieler-Minuten; gleiche Szene mit alter und neuer Engine):
+
+| Messung | alte Engine | neue Engine |
+|---|---|---|
+| Sprint-Einstiege je Spieler-Minute | 3,6 | 5,2 (mehr Tiefenläufe und Pressing) |
+| davon kürzer als 0,6 s | 2 % | 4 % |
+| Schrittfrequenz / -länge < 3 m/s | 2,26/s · 0,84 m | 2,17/s · 0,85 m |
+| Schrittfrequenz / -länge 3–6 m/s | 3,29/s · 1,38 m | 3,34/s · 1,39 m |
+| Schrittfrequenz / -länge > 6 m/s | 4,39/s · 1,72 m | 4,36/s · 1,73 m |
+| Gleiten des Standfußes < 3 / 3–6 / > 6 m/s | 1,79 / 0,75 / 0,95 m/s | 1,71 / 0,79 / 1,02 m/s |
+
 ## Tore, Netz, Ball
 
 - **Kein Anhalten vor Toren:** Der Torflug läuft durchgehend bis ins Netz. Bei 2×/4× wird nur der letzte Flug in Echtzeit gezeigt. Die kurze Ruhe (2 s) liegt erst nach Jubel und Rückweg: Die Mannschaften stehen aufgestellt, dann wird angepfiffen.
 - **Ursache des Torrucklers (Befund Dezember 2026):** Der ältere Match-Server auf Fly hielt beim Tor-Tick die Übertragung 1,5 s an (`GOAL_HOLD_MS`). Der Client zeigt aber 8 Ticks hinter dem neuesten Bild (`LEAD_TICKS`) und hielt diesen Vorlauf fest. Er blieb deshalb ≈ 1,3 s rund 11 m vor der Torlinie stehen, erst danach flog der Ball ins Netz.
   - Der aktuelle Presenter hält nicht mehr am Tor an; der Client spielt bei einer Server-Pause den Vorlauf bis zum letzten Bild aus (`timeline.test.ts`).
   - In Produktion wirkt das erst nach dem Fly-Deploy des Match-Servers.
-  - Zusätzlich gefunden: allgemeines Stocken (≈ 120 ms), weil die Uhr schon bei 2 fehlenden Ticks Vorlauf aufholte, während Bilder gebündelt ankommen. Behoben über `DRAIN_AFTER` 4 und weiche Regelung.
+  - Zusätzlich gefunden: allgemeines Stocken (≈ 120 ms), weil die Uhr schon bei 2 fehlenden Ticks Vorlauf aufholte, während Bilder gebündelt ankommen. Auf langsamen Geräten (5 fps) schätzte sie das Tempo bei 4× außerdem auf ≈ ¼ und fiel zurück (27,6 statt 45 Ticks/s). Behoben über die Tempo-Schätzung aus einem Zeitfenster, Pausenerkennung in ms und Regelung nach dem Normalschritt.
 - **Ausrichtung:** Tore und Netze stehen richtig: Öffnung zum Feld, Netz hinter der Linie.
 - **Ball:** weiß und mit Schatten am Boden, in der TV-Ansicht etwas größer dargestellt.
 
@@ -269,7 +286,7 @@ Bilder: `docs/match3d/wing_tv.jpg` (TV-Kamera), `wing_close.jpg` (Kontakte in Na
   - Zwei Manager: schneller nur gemeinsam, langsamer sofort.
   - Gleichlauf beider Clients, Ansicht lokal.
 - **Server:** `presenter.test.ts` (Dauer 327 s ± Haltezeiten, Halbzeit ≈ 164 s, Tor → Wiederanstoß ≈ 7,5 s, kein Anhalten im Torflug, Haltezeit nur an der Neuaufstellung), `wsServer.test.ts` (Tempo-Abstimmung).
-- **Client-Uhr:** `timeline.test.ts` (gebündelte Bilder mit 90 ms Schwankung ohne Stocken, gleichmäßige Schritte bei 60 fps, Server-Pause wird bis zum letzten Bild ausgespielt).
+- **Client-Uhr:** `timeline.test.ts` (gebündelte Bilder mit 90 ms Schwankung ohne Stocken, gleichmäßige Schritte bei 60 fps, 4× und Tempowechsel bei 5 fps, Server-Pause wird bis zum letzten Bild ausgespielt).
 - **Engine-Bewegung:** `packages/engine/test/movement.test.ts` (Beschleunigung, Abbremsen vor Wende, langsame Korrekturschritte, Höchsttempo, Freilaufen, Aufdrehen/Ablegen, Gegenpressing).
 
 ## Messwerte (Stand dieses Pakets)
@@ -286,11 +303,13 @@ Gemessen nur im Container mit Software-Rendering (Chromium + SwiftShader, keine 
 | Bildrate vorher (ohne Zuschauer-Shader, gleiche Messung) | Median 9 fps |
 | Umschalten 2D-Einlauf → 3D-Schwenk | einmalig ≈ 0,5 s Bildabstand (vorher 1,7 s), keine Shader-Übersetzung mehr |
 | Draw Calls / Dreiecke (TV-Ansicht) | 90–122 / ≈ 150 000 |
-| Abstand Bild ↔ Server | 1×: ≈ 6 Ticks, 4×: ≈ 15 Ticks (ohne Nebenlast) |
+| Abstand Bild ↔ Server | 1×: ≈ 6 Ticks, 2×: ≈ 8 Ticks, 4×: ≈ 8 Ticks (E2E bei 7 fps; gezeigtes Tempo 4×: 45,4 Ticks/s bei 45,0 Ticks/s Server) |
 
 **Auf dem iPad noch zu messen:** Bildrate in TV-Ansicht und Schwenk. Hinweise liefern `__fd.view3d()` im Prüfstand (fps, Draw Calls, Dreiecke, Programme) bzw. die HUD-Zeile in `m3d.html?hud=1`. Mit `prefers-reduced-motion` stehen Zuschauer und Fahnen still.
 
 ## Bekannte Schwächen
+
+- **Gleiten bei langsamen Richtungswechseln:** Unter 3 m/s gleitet der Standfuß im Mittel ≈ 1,7 m/s, bei Drehungen (> 1,5 rad/s) ≈ 2,3 m/s, ohne Drehung ≈ 1,1 m/s. Ursache ist der Wechsel der Clip-Mischung (vorwärts ↔ seitwärts) ohne Fußfixierung. Ein weicher Blickwechsel und eine geringere Drehrate brachten nichts Messbares; nötig wäre Fuß-IK. Bestand schon vor diesem Paket (alte Engine 1,79 m/s).
 
 - **Sprint bei Topspeed:** Der neue Sprint-Clip läuft ≈ 7 m/s, die Engine erreicht bis 8,6 m/s. Darüber wird der Clip leicht beschleunigt (begrenzt). Das Zappeln ist behoben (siehe „Gangart“).
 - **Ballannahme:** Der Annahmepunkt kann um ≈ 0,5 m vom Fuß abweichen, wenn der Spieler im letzten Moment die Richtung ändert. Der Ball wird dann kurz nachgeführt.
