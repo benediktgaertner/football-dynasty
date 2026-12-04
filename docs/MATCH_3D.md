@@ -5,7 +5,8 @@ Die Partie startet im Spielbild der Match-Seite in der **3D-TV-Ansicht**. „▦
 ## Ablauf und Dauer
 
 - **Spieldauer:** 0,1 s Bewegung je Tick, abgespielt mit `MATCH_PLAYBACK_SPEED` 1,1 (`packages/shared/src/constants.ts`, 90,9 ms je Tick, 11 Ticks/s). Die Simulation dauert 327 s (2 × 2:44 min). Dazu kommen 3 s Halbzeitpause und je Tor 2 s stehende Aufstellung vor dem Wiederanstoß (Tor → Anpfiff ≈ 7,5 s). Eine Partie dauert damit 5:30–5:45 min.
-  - Gemessen in der 3D-Live-Ansicht (Prüfstand mit echtem Match-Server, 1×): Anstoß → Abpfiff **336,0 s ≈ 5:36 min** (1. Halbzeit 167,4 s, Pause 3,0 s, 2. Halbzeit 165,6 s, 3 Tore).
+  - Gemessen in der 3D-Live-Ansicht (Prüfstand mit echtem Match-Server, 1×, Endstand des Pakets): Anstoß → Abpfiff **336,5 s ≈ 5:37 min** (1. Halbzeit 167,9 s, Pause 2,9 s, 2. Halbzeit 165,7 s, 3:1).
+  - In derselben Partie: Taktikwechsel und Einwechslung live ausgeführt; 13 Abschlüsse auf das rechte und 11 auf das linke Tor. Alle 4 Tore fliegen ohne Stocken (0 ms) über die Linie, 1,9 m ins Netz, zwischen den Pfosten.
   - Gezeigt laufen Spieler damit höchstens ≈ 34 km/h (8,6 m/s × 1,1). Engine-Physik, Spieluhr und Ergebnisse sind unverändert; nur die Wiedergabe ist 10 % schneller.
 - **Tempo (1× / 2× / 4×):**
   - Gegen die KI wirkt die Wahl des Managers sofort.
@@ -295,7 +296,7 @@ Gemessen nur im Container mit Software-Rendering (Chromium + SwiftShader, keine 
 
 | Messung | Wert |
 |---|---|
-| Spieldauer Anstoß → Abpfiff (1×, 3D-Live-Ansicht, echter Match-Server) | 336,0 s ≈ 5:36 min (3 Tore; 327 s Spiel + 3 s Pause + 2 s je Wiederanstoß nach Tor) |
+| Spieldauer Anstoß → Abpfiff (1×, 3D-Live-Ansicht, echter Match-Server) | 336,5 s ≈ 5:37 min (4 Tore; 327 s Spiel + 3 s Pause + 2 s je Wiederanstoß nach Tor) |
 | Tor → Wiederanstoß (Echtzeit, 1×) | 7–8 s (Presenter-Test), E2E Heim- und Auswärtstor im Bereich 6,4–9 s |
 | Bildrate TV-Ansicht, eigenes Stadion, 35 % Auslastung (1280 × 720) | Median 9 fps (8–10) |
 | Bildrate TV-Ansicht, ausverkauft (≈ 30.000, 20 Fahnen) | 1280 × 720: Median 8 fps (8–9) · 1024 × 768: Median 8 fps (7–8) |
