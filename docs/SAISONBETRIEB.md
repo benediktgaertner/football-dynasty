@@ -236,7 +236,7 @@ Speicher geben Postgres-Tabellen erst nach `VACUUM FULL` an das Dateisystem zur�
   - Dynamische Kulisse, Fanreaktionen und Gesänge sind unverändert.
 
 ## Update (ohne SQL): kurzer Torjubel, KI-Fankurve, Einlauf überspringen
-- **Torjubel:** Nach einem Tor hält die Übertragung 1,5 s an (`GOAL_HOLD_MS`, Presenter). Zusammen mit der Unterbrechung der Engine bis zum Wiederanstoß (60 Ticks ⇒ 6 s in Echtzeit) ergibt das ≈ 7,5 s.
+- **Torjubel:** Beim Treffer hält die Übertragung nicht an (der Schuss fliegt durch). Jubel und Rückweg laufen in der Unterbrechung der Engine bis zum Wiederanstoß (60 Ticks ⇒ 6 s in Echtzeit); danach steht die Neuaufstellung 1,5 s, bis angepfiffen wird (`RESTART_HOLD_MS`, Presenter). Zusammen ≈ 7,5 s.
   - Die Engine protokolliert den Wiederanstoß als Ereignis `kickoff` mit Seite. Zufall, Spieluhr und Physik sind unverändert.
   - Der Client zeigt den Jubel: Torschütze zur Eckfahne, Mitspieler springen. Heimtor: Pegel 100 %. Auswärtstor: Heimfans verstummen, Gästeblock jubelt.
   - Der Wiederanstoß beendet Jubelsound (`endCelebration`), Torhymne und Ereignis-Hüllkurve sofort. Es gibt keine überlappenden Jubel.

@@ -85,12 +85,12 @@ test.describe('Choreografie im Einlauf', () => {
     expect(isMagenta(mid) || isCyan(mid)).toBe(false);
   });
 
-  test('Spielgeschwindigkeit bleibt unverändert (20 Ticks/s) bei großer Choreografie', async ({ page }) => {
+  test('Spielgeschwindigkeit bleibt unverändert (10 Ticks/s) bei großer Choreografie', async ({ page }) => {
     await open(page, fx('choreo-heavy')); await walkout(page);
     await page.getByTestId('skip-walkout').click();
     await page.waitForFunction(() => (window as any).__fd.pitch()?.mode === 'play');
     const a = await pitch(page); await page.waitForTimeout(3000); const b = await pitch(page);
-    expect(b.tick - a.tick).toBeGreaterThanOrEqual(52); // ≈ 60 in 3 s
+    expect(b.tick - a.tick).toBeGreaterThanOrEqual(26); // ≈ 30 in 3 s (Echtzeit, 10 Ticks/s)
     expect(((await pitch(page)).choreo as string[]).length).toBeGreaterThan(8);
   });
 });

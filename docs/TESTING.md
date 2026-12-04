@@ -21,7 +21,9 @@ npm run build
 | `packages/shared/test/avatar.test.ts` | 4 Tests: Porträts deterministisch, sicher, graue Haare im Alter |
 | `apps/match-server/src/auth.test.ts` | 3 Tests: Token-Auslesen, Konfiguration |
 | `packages/engine/test/engine.test.ts` | 12 Tests: Höchstgeschwindigkeit in Fußballzeit, Tempo-Unterschiede, Taktik (Abwehrlinie), Fitness nach echten Spielminuten, Determinismus, 7.200 Ticks, Statistiken, xG-Modell, Replay aus Befehlsprotokoll, Wechselregeln, ungültige Befehle, Kalibrierung (Tore, Stärke, Heimvorteil), Snapshot |
-| `apps/match-server/src/presenter.test.ts` | 6 Tests: Spieldauer ca. 360 s (1×) bzw. kürzer bei 2×/4×, gezeigte Bewegung ≤ 2-fach (Spieler, Ball, Wiedergaberate), Sprünge und Ereignisfreigabe, Tore werden gezeigt, Eingriffe während der Wiedergabe, identischer Bildstrom |
+| `apps/match-server/src/presenter.test.ts` | 7 Tests: Tor → Wiederanstoß 7–8 s ohne Anhalten im Torflug (gehalten wird nur 1,5 s an der Neuaufstellung, Ball am Anstoßpunkt), Spieldauer ca. 360 s (1×, plus Haltezeiten) bzw. kürzer bei 2×/4×, gezeigte Bewegung in natürlichem Tempo, Sprünge und Ereignisfreigabe, Tore werden gezeigt, Eingriffe während der Wiedergabe, identischer Bildstrom |
+| `apps/web/src/match3d/stadiumLayout.test.ts` | 9 Tests: gezeichnete Sitze = Kapazität (±3 %, 8k–80k, alle Formen und asymmetrisch), Ausbau macht Tribünen größer, asymmetrisches Beispiel, fehlende Seiten werden ergänzt, Ecken nur zwischen vorhandenen Seiten, Abstand der Tribünen, alte Designs, Speicherform, mindestens eine Tribüne |
+| `apps/web/src/match3d/crowdPlan.test.ts` | 5 Tests: gezeichnete Fans = Zuschauerzahl, Blöcke unterschiedlich dicht / ausverkauft voll, Gästeblock (mit Ersatzblock), Ultras und Heimblock, Choreo-Bereiche wie im 2D-Editor |
 | `apps/match-server/src/wsServer.test.ts` | 3 Tests mit echten WebSocket-Clients: fremde Origin/ungültiges Token, zwei Manager + Zuschauer in einer Partie, Zuschauer ohne Rechte, Befehlsbestätigung, Wiederverbinden, Automatik, gespeichertes Ergebnis, Fortsetzung aus Checkpoint |
 | `supabase/tests/40_matches.sql` | 31 Prüfungen: Testspiel anlegen/absagen, Rechte, Admin-Funktionen nur für den Server, Setup mit Kader/Taktik, Checkpoint, idempotentes Speichern, fremde Spieler gefiltert, Sichtbarkeit |
 | `supabase/tests/50_season.sql` | 63 Prüfungen: Saisonstart, 43 Termine, 918 Ligaspiele ohne Doppelungen, Amateure, Pokal-Heimrecht, B4-Ablauf (Bereitschaft, Start, Überspringen, keine fremden Ergebnisse vor der Freigabe), Tabellen/Punkte, Gehälter/Prämien/Zuschauer, Transfers (Ablehnung, Gegenangebot, Abschluss, Free Agent eindeutig, Verkauf an KI, Mensch↔Mensch), komplette Saison inkl. Relegation, Pokalsieger, Auf-/Abstieg, Prämien genau einmal, Stadionausbau, Saison 2 |
@@ -77,7 +79,7 @@ npm run build
 - `supabase/tests/70_finance.sql`: Gehaltsformel (identisch zu `contractSalary`), Gehälter je Saison exakt = Jahresgehalt (vorher 38/34 = 112 %), keine Doppelbuchung, Ticketbuchung „Ticketverkauf – N Zuschauer“, nie mehr Zuschauer als Plätze, Kontostand = Summe der Buchungen für jeden Verein, Neuberechnung bestehender Gehälter ohne Kontoänderung.
 - `supabase/tests/80_availability.sql`: Verletzung/Sperre je Wettbewerb, Startelf-Prüfung blockiert die Bereitmeldung, Trainingsfortschritt.
 - `supabase/tests/90_dashboard.sql`: Dashboard, Pflicht-Spieltagsübersicht, keine vorzeitige Freigabe verborgener Ergebnisse, keine geheimen Taktikdaten in Profilen.
-- `supabase/tests/95_stadium.sql`: Stadiondesign kostenlos und validiert.
+- `supabase/tests/95_stadium.sql`: Stadiondesign kostenlos und validiert; 3D-Design (Form, Seiten mit Höhe/Rängen, Rasen/Mähmuster, Linien, zweifarbiges Netz), ungültige Werte abgelehnt, Kapazität unverändert, zweiter Verein unabhängig, alte Designs gültig.
 
 ## Spieltagssteuerung & Spielerentwicklung (Migrationen 0022–0023)
 * `96_matchday_control.sql` (19): Sperre gegen Doppelsimulation, Neuversuch nach Fehler/Absturz, Ersatzergebnis, nie überschreiben, Ergebnis bis Freigabe verborgen.
@@ -116,7 +118,8 @@ npm run build
 - **Testseite:** `apps/web/e2e/harness.html`. Sie nutzt die echten Komponenten (MatchClient, MatchPitch, Einlauf-Overlay, Stadionton) und ist nur im Dev-Server verfügbar, nicht im Produktions-Build.
 - **Fälle:** Überspringen (Heimspiel mit Hymne, Auswärtsspiel gegen KI ohne Hymne, Heimspiel ohne Hymne, Pokal, Champions League), kurzer Einlauf ohne Hymne, volle Hymne, Multiplayer-Abstimmung, Verlassen stoppt alles, Heim- und Auswärtstor (Jubeldauer, Ende mit Wiederanstoß, keine Überlappung), KI-Fankurve klingt nicht musikalisch.
 - **Seeds mit frühem Tor:** `npx tsx e2e/findGoalSeed.ts [home|away]` (im Match-Server-Ordner).
-- **3D-Ansicht:** `e2e/match3d.spec.ts` (Spielbild der Match-Seite über `harness.html?stage=1`): Start in 3D, Simulation ⇄ 3D ohne Zustandsverlust, Tempo 1×/2×/4× gegen die KI, zwei Manager (schneller nur gemeinsam, Gleichlauf, Ansicht lokal). WebGL läuft im Container über SwiftShader. Prüfstand und Messwerte: `docs/MATCH_3D.md`.
+- **3D-Ansicht:** `e2e/match3d.spec.ts` (Spielbild der Match-Seite über `harness.html?stage=1`): Start in 3D, Simulation ⇄ 3D ohne Zustandsverlust, Tempo 1×/2×/4× gegen die KI, zwei Manager (schneller nur gemeinsam, Gleichlauf, Ansicht lokal), Einlauf mit 2D-Choreo und anschließendem 3D-Schwenk bis zum Anpfiff (eigenes asymmetrisches Stadion, wenige Zuschauer, Gästeblock-Ersatz), Einlauf überspringen ohne Schwenk (ausverkauft). WebGL läuft im Container über SwiftShader.
+- **Stadioneditor 3D:** `e2e/stadium.spec.ts` (echter `StadiumDesigner` über `stadium.html`): drehen/zoomen, asymmetrisches Stadion bauen, speichern, neu laden, zweiter Verein unabhängig; Ausbau-Vorschau; zu wenige Tribünen ⇒ Seite wird ergänzt. Prüfstand und Messwerte: `docs/MATCH_3D.md`.
 
 ## Login-Tests
 - DB: `E0_accounts.sql` (in `scripts/test-db.sh`).

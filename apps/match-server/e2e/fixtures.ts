@@ -19,7 +19,9 @@ export function dbTeam(seed: string, control: 'human' | 'ai', manager: string | 
 /** Vereinshymne (15 s, liegt im Web-Projekt unter /e2e/anthem.wav) */
 export const ANTHEM = { id: 'anthem-1', name: 'Testhymne', source: 'upload', path: 'anthem.wav', volume: 0.9, duration: 15 };
 
-interface Case { kind: string; homeHuman: boolean; awayHuman: boolean; anthem: boolean; seed?: string; awayChants?: boolean; homeChants?: boolean; choreo?: string; capacity?: number; style?: string }
+interface Case { kind: string; homeHuman: boolean; awayHuman: boolean; anthem: boolean; seed?: string; awayChants?: boolean; homeChants?: boolean; choreo?: string; capacity?: number; style?: string;
+  /** eigenes Stadiondesign (3D) und Auslastung (Standard 0,87) */
+  design?: Record<string, unknown>; fill?: number }
 
 /** Choreografien v2 für die E2E-Prüfung (auffällige Testfarben, damit Pixel eindeutig erkennbar sind) */
 export const CHOREOS: Record<string, unknown> = {
@@ -63,6 +65,10 @@ export const CASES: Record<string, Case> = {
   'choreo-large': { kind: 'league', homeHuman: true, awayHuman: false, anthem: true, choreo: 'upper', capacity: 50000, style: 'modern' },
   'choreo-heavy': { kind: 'league', homeHuman: true, awayHuman: false, anthem: true, choreo: 'heavy', capacity: 50000, style: 'modern' },
   'choreo-none': { kind: 'league', homeHuman: true, awayHuman: false, anthem: true, capacity: 50000, style: 'modern' },
+  // Einlauf-Schwenk in 3D: eigenes asymmetrisches Stadion (ohne Gästekurve ⇒ Gäste-Ersatzblock), wenig Zuschauer bzw. ausverkauft
+  'walkout-custom': { kind: 'league', homeHuman: true, awayHuman: false, anthem: false, choreo: 'show', fill: 0.35,
+    design: { style: 'classic', shape: 'open', sides: { main: { h: 5, tiers: 2 }, back: { h: 1, tiers: 1 }, home: { h: 3 }, away: { on: false } } } },
+  'walkout-full': { kind: 'league', homeHuman: true, awayHuman: false, anthem: false, choreo: 'show', fill: 1, style: 'arena' },
   // Seeds mit frühem Tor (gesucht mit e2e/findGoalSeed.ts): Heimtor nach ≈ 38 s, Auswärtstor nach ≈ 28 s (Echtzeit, 10 Ticks/s)
   'goal-home-ai': { kind: 'league', homeHuman: true, awayHuman: false, anthem: false, seed: 'goal-seed-7' },
   'goal-away-ai': { kind: 'league', homeHuman: true, awayHuman: false, anthem: false, seed: 'goal-seed-0' },
@@ -82,7 +88,7 @@ export function makeBackend(): Backend {
         fixtureId: f, worldId: 'w', seed, kind: c.kind, neutral: false,
         home: dbTeam('h', c.homeHuman ? 'human' : 'ai', c.homeHuman ? 'u-home' : null),
         away: dbTeam('a', c.awayHuman ? 'human' : 'ai', c.awayHuman ? 'u-away' : null),
-        stadium: { name: 'Teststadion', capacity: c.capacity ?? 30000, design: c.style ? { style: c.style } : {}, attendance: (c.capacity ?? 30000) * 0.87,
+        stadium: { name: 'Teststadion', capacity: c.capacity ?? 30000, design: c.design ?? (c.style ? { style: c.style } : {}), attendance: Math.round((c.capacity ?? 30000) * (c.fill ?? 0.87)),
           fans: { flags: [], ultras: [], choreo: c.choreo ? CHOREOS[c.choreo] : null, audio: { anthem: c.anthem ? ANTHEM : null, signature: null, chants: c.homeChants ? [HOME_CHANT] : [] },
             away: c.awayChants ? { id: 'club-a', name: 'Manager A', short: 'MAN', control: 'human', colors: ['#1d4ed8', '#ffffff'], flags: [], ultra: null, chants: [AWAY_CHANT] } : null } },
         checkpoint: null,

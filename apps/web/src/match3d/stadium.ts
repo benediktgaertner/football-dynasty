@@ -5,6 +5,8 @@
  */
 import * as THREE from 'three';
 import type { StadiumDesign } from '../lib/matchClient';
+import { buildCrowd, type Crowd, type CrowdFans } from './crowd';
+import { CROWD_TILE_M, CROWD_TILE_ROWS } from './crowdPlan';
 import { resolveDesign, stadiumLayout, type ResolvedDesign, type StadiumLayout, type StandSection } from './stadiumLayout';
 
 export const PL = 105;
@@ -20,6 +22,10 @@ export interface StadiumOptions {
   capacity?: number | null;
   /** 0–1: Füllgrad der Ränge */
   fill?: number;
+  /** Fankultur (Fahnen, Ultras, Banner, Choreo) – ohne Angabe Vereinsfarben */
+  fans?: CrowdFans | null;
+  /** reduzierte Bewegung (Systemeinstellung) */
+  reduced?: boolean;
   weather?: string | null;
 }
 
@@ -220,34 +226,6 @@ function buildGoal(side: 0 | 1, net: THREE.Texture): THREE.Group {
   return g;
 }
 
-function crowdTexture(colors: string[], fill: number, seat: string, seed: number): THREE.CanvasTexture {
-  const c = document.createElement('canvas');
-  c.width = 512; c.height = 256;
-  const g = c.getContext('2d')!;
-  g.fillStyle = seat; g.fillRect(0, 0, 512, 256);
-  let s = seed >>> 0;
-  const rnd = () => { s = (s * 1664525 + 1013904223) >>> 0; return s / 4294967296; };
-  const skin = ['#f1c9a5', '#e0ac85', '#c68d63', '#8d5a3b', '#5e3b26'];
-  const shirts = [...colors, ...colors, '#2b2b2b', '#e8e8e8', '#5a6470', '#1d3557', '#7a2e2e'];
-  // Reihen: je Reihe 8 px, Zuschauer 6 px breit
-  for (let row = 0; row < 32; row++) {
-    for (let col = 0; col < 85; col++) {
-      if (rnd() > fill) continue;
-      const x = col * 6 + (row % 2) * 3 + rnd() * 1.5, y = row * 8 + 1;
-      g.fillStyle = shirts[Math.floor(rnd() * shirts.length)]!;
-      g.fillRect(x, y + 3, 5, 5);
-      g.fillStyle = skin[Math.floor(rnd() * skin.length)]!;
-      g.fillRect(x + 1, y, 3, 3);
-    }
-    g.fillStyle = 'rgba(0,0,0,0.18)'; g.fillRect(0, row * 8 + 7.5, 512, 0.8);
-  }
-  const t = new THREE.CanvasTexture(c);
-  t.colorSpace = THREE.SRGBColorSpace;
-  t.wrapS = THREE.RepeatWrapping;
-  t.anisotropy = 4;
-  return t;
-}
-
 function adTexture(accent: string, home: string): THREE.CanvasTexture {
   const c = document.createElement('canvas');
   c.width = 1024; c.height = 64;
@@ -277,6 +255,8 @@ export interface Stadium {
   /** aufgelöstes Design und Tribünenbau (Zuschauer, Kamerafahrten, Editor) */
   design: ResolvedDesign;
   layout: StadiumLayout;
+  /** Zuschauer (Stimmung, Choreo, Prüfwerte) */
+  crowd: Crowd;
   /**
    * Haupttribüne (Kameraseite) ausblenden, solange die Kamera hinter ihrer Front und unter ihrem Dach steht
    * (Fernsehkamera auf der Tribüne) – sie liegt dann ohnehin außerhalb des Bildes und darf nichts verdecken.
@@ -287,10 +267,6 @@ export interface Stadium {
 
 const W0 = (x: number, y: number, h: number, out: number[]) => { out.push(x - PL / 2, h, y - PW / 2); };
 
-/** Meter Tribünenlänge je Kachel der Zuschauertextur (85 Plätze à 0,5 m) */
-const CROWD_TILE_M = 42.5;
-/** Sitzreihen je Kachel der Zuschauertextur */
-const CROWD_TILE_ROWS = 32;
 
 /**
  * Rang als Profil entlang der Tribünenfront: Brüstung, Sitzstufen (Zuschauertextur), Rückwand, Untersicht.
@@ -432,32 +408,19 @@ export function buildStadium(scene: THREE.Scene, o: StadiumOptions): Stadium {
   for (const s of [-1, 1]) { addBoard(PW / 2 - 6, s * (PL / 2 + 6), -(PW / 4 + 3), s * Math.PI / 2); addBoard(PW / 2 - 6, s * (PL / 2 + 6), PW / 4 + 3, s * Math.PI / 2); }
 
   // Tribünen nach Design und Kapazität (Form, Seiten, Höhe, Ränge)
-  const fill = Math.max(0.15, Math.min(1, o.fill ?? 0.85));
+  const fill = Math.max(0, Math.min(1, o.fill ?? 0.85));
   const concrete = new THREE.MeshStandardMaterial({ color: d.stand, roughness: 0.9 });
   // Dach lichtdurchlässig (Polycarbonat): Ränge bleiben von oben sichtbar
   const roofMat = new THREE.MeshStandardMaterial({ color: 0xc4cad0, roughness: 0.55, metalness: 0.15, side: THREE.DoubleSide, transparent: true, opacity: 0.78, depthWrite: false });
   const fasciaMat = new THREE.MeshStandardMaterial({ color: d.accent, roughness: 0.6, side: THREE.DoubleSide });
-  const homeCols = d.club_colors ? [o.homeColor, o.homeColor, '#ffffff'] : ['#2b2b2b', '#e8e8e8', '#5a6470'];
-  const mixed = d.club_colors ? [o.homeColor, o.awayColor, '#ffffff'] : ['#2b2b2b', '#e8e8e8', '#1d3557'];
-  const awayCols = [o.awayColor, o.homeColor, '#ffffff'];
-  const crowd = new Map<string, THREE.MeshStandardMaterial>();
-  const crowdMat = (key: string, cols: string[], seed: number) => {
-    let m = crowd.get(key);
-    if (!m) {
-      const t = tex(crowdTexture(cols, fill, d.seat, seed));
-      t.wrapT = THREE.RepeatWrapping;
-      m = new THREE.MeshStandardMaterial({ map: t, roughness: 0.95 });
-      crowd.set(key, m);
-    }
-    return m;
-  };
+  // Zuschauer: echte Auslastung, Gästeblock, Ultras, Fahnen, Banner, Choreo
+  const crowd = buildCrowd({ layout, capacity: o.capacity ?? layout.seats, fill, seat: d.seat, homeColor: o.homeColor, awayColor: o.awayColor, clubColors: d.club_colors, fans: o.fans ?? null, reduced: o.reduced });
+  group.add(crowd.group);
   const mainParts: THREE.Object3D[] = [];
   let mainTop = 0;
   for (const s of layout.sections) {
-    const side = s.side.startsWith('corner:') ? (s.side.includes('home') ? 'home' : 'away') : s.side;
     const isMain = s.side === 'main' || s.side.startsWith('corner:main');
-    const mat = side === 'home' ? crowdMat('home', homeCols, 37) : side === 'away' ? crowdMat('away', awayCols, 41) : crowdMat(side, mixed, side === 'main' ? 23 : 11);
-    const mesh = new THREE.Mesh(sectionGeometry(s), [concrete, mat]);
+    const mesh = new THREE.Mesh(sectionGeometry(s), [concrete, crowd.seatMaterial(s)]);
     mesh.name = `stand:${s.id}`;
     mesh.receiveShadow = true;
     group.add(mesh);
@@ -495,7 +458,7 @@ export function buildStadium(scene: THREE.Scene, o: StadiumOptions): Stadium {
   scene.fog = o.weather === 'fog' ? new THREE.Fog(0x8c949a, 40, 160) : null;
 
   return {
-    group, sun, design: d, layout,
+    group, sun, design: d, layout, crowd,
     cull(cam) {
       const p = cam?.position;
       const hide = !!p && p.z > mainFrontZ && p.y < mainTop + 8 && Math.abs(p.x) < PL / 2 + 25;
@@ -503,6 +466,7 @@ export function buildStadium(scene: THREE.Scene, o: StadiumOptions): Stadium {
     },
     dispose() {
       scene.remove(group);
+      crowd.dispose();
       // alles Erzeugte freigeben (Editor baut bei jeder Änderung neu)
       const seen = new Set<unknown>();
       group.traverse((obj) => {

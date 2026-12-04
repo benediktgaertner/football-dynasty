@@ -8,6 +8,7 @@ import { useEffect, useRef } from 'react';
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import type { StadiumDesign } from '../lib/matchClient';
+import type { CrowdFans } from './crowd';
 import { buildStadium, PW, type Stadium } from './stadium';
 
 export interface Stadium3DProps {
@@ -18,6 +19,8 @@ export interface Stadium3DProps {
   homeColor: string;
   awayColor?: string;
   className?: string;
+  /** Fankultur (Fahnen, Banner, Choreo) – optional */
+  fans?: CrowdFans | null;
   /** Kamera-Voreinstellung (n zählt Klicks, damit dieselbe Ansicht erneut gewählt werden kann) */
   view?: { kind: 'oblique' | 'top' | 'tv'; n: number };
   /** Prüfstand: Zugriff auf Stadion/Kamera */
@@ -31,7 +34,7 @@ export function obliqueView(depth: number): { pos: THREE.Vector3; target: THREE.
   return { pos: new THREE.Vector3(-r * 0.42, r * 0.62, -r * 0.72), target: new THREE.Vector3(0, -4, 6) };
 }
 
-export function Stadium3D({ design, capacity, fill, homeColor, awayColor = '#e5e7eb', className, view, onStadium }: Stadium3DProps) {
+export function Stadium3D({ design, capacity, fill, homeColor, awayColor = '#e5e7eb', className, view, fans = null, onStadium }: Stadium3DProps) {
   const host = useRef<HTMLDivElement>(null);
   const ctx = useRef<{ scene: THREE.Scene; renderer: THREE.WebGLRenderer; cam: THREE.PerspectiveCamera; controls: OrbitControls; stadium: Stadium | null; render: () => void; framed: boolean; tv: boolean } | null>(null);
 
@@ -102,7 +105,9 @@ export function Stadium3D({ design, capacity, fill, homeColor, awayColor = '#e5e
     const c = ctx.current;
     if (!c) return;
     c.stadium?.dispose();
-    const st = buildStadium(c.scene, { homeColor, awayColor, design, capacity, fill, weather: 'cloudy' });
+    const st = buildStadium(c.scene, { homeColor, awayColor, design, capacity, fill, weather: 'cloudy', fans });
+    // Standbild: Fans in Ruhe, Choreo der Heimkurve als Vorschau
+    st.crowd.update(0, 0, { walkout: null, minute: 0 });
     c.stadium = st;
     if (!c.framed) {
       const v = obliqueView(st.layout.depth);
@@ -113,7 +118,7 @@ export function Stadium3D({ design, capacity, fill, homeColor, awayColor = '#e5e
     }
     c.render();
     onStadium?.(st, { camera: c.cam, render: c.render });
-  }, [design, capacity, fill, homeColor, awayColor, onStadium]);
+  }, [design, capacity, fill, homeColor, awayColor, fans, onStadium]);
 
   // Ansicht wählen: schräg (Start), von oben, Fernsehkamera (wie im Spiel)
   useEffect(() => {

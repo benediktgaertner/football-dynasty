@@ -1,10 +1,12 @@
-# 3D-Matchansicht (erstes Paket)
+# 3D-Matchansicht
 
 Die Partie startet im Spielbild der Match-Seite in der **3D-TV-Ansicht**. „▦ Simulation“ schaltet lokal auf das bisherige 2D-Bild, „🎥 3D ansehen“ zurück. Der Spielzustand bleibt dabei erhalten. Der Match-Server bleibt autoritativ: Die 3D-Ansicht zeigt nur, was die Engine entschieden hat (wer wann wohin spielt, mit welchem Ausgang), und rechnet keine Ergebnisse.
 
 ## Ablauf und Dauer
 
-- **Spieldauer:** 0,1 s Bewegung je Tick, in Echtzeit abgespielt (10 Ticks/s). Die Partie dauert ≈ 6 min (2 × 3 min) plus Torjubel (≈ 7,5 s je Tor) und 3 s Halbzeitpause, also 6–8 min.
+- **Spieldauer:** 0,1 s Bewegung je Tick, in Echtzeit abgespielt (10 Ticks/s). Die Partie dauert ≈ 6 min (2 × 3 min) plus 1,5 s stehende Aufstellung vor jedem Wiederanstoß nach Tor (Tor → Anpfiff ≈ 7,5 s) und 3 s Halbzeitpause, also 6–8 min.
+  - Gemessen über den normalen Match-Einstieg (Prüfstand mit echtem Match-Server, 1×): Anstoß → Abpfiff **363 s** (1. Halbzeit 180,0 s, 2. Halbzeit 180,1 s, Pause 3,1 s, 4 Tore).
+  - Erlebte ≈ 3 min kamen vom **alten Match-Server auf Fly** (halbes Tempo von vorher). Nach dem Fly-Deploy dauert die Partie überall ≈ 6 min.
 - **Tempo (1× / 2× / 4×):**
   - Gegen die KI wirkt die Wahl des Managers sofort.
   - Bei zwei Managern wird es nur schneller, wenn beide zustimmen („Gegner möchte 4× – zustimmen“). Langsamer geht sofort.
@@ -25,7 +27,11 @@ Die Partie startet im Spielbild der Match-Seite in der **3D-TV-Ansicht**. „▦
 | `clipInfo.ts` | Auswertung je Statur: Kontaktpunkt (Fuß/Kopf/Hände) im Modellraum, Laufphase, Wurzelweg (Hechtsprung, Grätsche) |
 | `appearance.ts` | 50 Spielertypen, stabile Zuordnung über Hash der Spieler-ID; Vereinsfarben, Trikotmuster und Rückennummern aus den Teamdaten |
 | `playerModel.ts`, `playerMaterial.ts` | Spielerinstanz mit gemeinsamem Skelett, Trikot/Hose/Stutzen/Schuhe/Handschuhe im Shader eingefärbt, Rückennummer |
-| `stadium.ts` | Rasen 105 × 68 m mit Linien nach Regelwerk, Tore 7,32 × 2,44 m mit Netz, Tribünen mit Zuschauern in Vereinsfarben, Banden, Flutlicht, Schatten |
+| `stadium.ts` | Rasen 105 × 68 m (Farbe, Mähmuster) mit Linien nach Regelwerk, Tore 7,32 × 2,44 m mit Netz (ein- oder zweifarbig), Ränge nach Stadionbau, Banden, Licht, Schatten – **derselbe Bau im Editor und im Spiel** |
+| `stadiumLayout.ts` | Stadionbau ohne three.js: Design (Form, Seiten, Höhe, Ränge) + Kapazität → Ränge mit Reihen, Höhe, Dach; gezeichnete Sitze = Kapazität |
+| `crowd.ts`, `crowdPlan.ts` | Zuschauer: echte Auslastung, Gästeblock, Ultras, Bewegung, Fahnen, Banner, Choreo (Plan rein rechnerisch und testbar) |
+| `staging.ts` | Inszenierung: Torjubel, Fouls (Stolpern/Fallen), Eckbälle (Schütze, Anlauf, Kamera) |
+| `Stadium3D.tsx` | drehbares 3D-Stadionmodell für den Stadioneditor |
 | `assets.ts`, `animation.ts` | Laden von `players.glb`, `anims.glb`, `clips.json`, `faces.png`; Clips je Statur |
 
 **Datenweg:**
@@ -33,7 +39,7 @@ Die Partie startet im Spielbild der Match-Seite in der **3D-TV-Ansicht**. „▦
 - Dazu kommen die letzten Ballkontakte (Annahme, Pass, Schuss, Tackling, Abfangen, Klärung, Block, Parade, Fang).
 - Diese Daten ändern den Spielablauf nicht.
 
-**TV-Kamera:** auf der Gegengeraden 19 m hoch und 30 m hinter der Seitenlinie, Blickwinkel 26°. Sie folgt dem Ball weich und zoomt in Tornähe etwas heran.
+**TV-Kamera:** auf der Haupttribüne (Seite y = 68) 19 m hoch und 30 m hinter der Seitenlinie, Blickwinkel 26°. Sie folgt dem Ball weich und zoomt in Tornähe etwas heran. Teile der Haupttribüne, die hinter bzw. unter der Kamera liegen, werden ausgeblendet (`stadium.cull`), damit nichts das Bild verdeckt.
 
 ## Spielertypen
 
@@ -134,6 +140,102 @@ python3 scripts/blender/make_faces.py
 - **Paraden:** Der Ball prallt an den Händen ab; Abpraller ins Feld werden als zweiter Ball ausgespielt.
 - **Dribbling:** Einzelkontakte im Laufrhythmus.
 
+## Gangart: Sprint ohne Zappeln
+
+**Befund im laufenden Spiel:** Kurze Positionskorrekturen (wenige Ticks schnell) schalteten ständig in den Sprint und wieder zurück. Der alte Sprint-Clip lief nur 5,8 m/s, deshalb wurde er bei Topspeed bis 1,8-fach beschleunigt. Die Folge waren eine sehr hohe Schrittfrequenz und rutschende Standfüße.
+
+**Lösung (`director.ts`, `build_anims.py`):**
+- **Neuer Sprint-Clip:** ≈ 7 m/s, Zyklus 0,5 s, langer, kraftvoller Schritt.
+- **Geschwindigkeit geglättet:** Für die Gangwahl zählt die geglättete Geschwindigkeit.
+- **Hysterese:** Ein Sprint beginnt erst bei anhaltend hohem Tempo und endet erst deutlich darunter. Kurze Korrekturen bleiben im Lauf.
+- **Abspieltempo:** begrenzt um die echte Clipgeschwindigkeit.
+
+**Messung:** Prüfstand `record3d.mjs --gait`, Seed m3d-1, 14,4 Spieler-Minuten, gleiche Szene vorher/nachher.
+
+| Messung | vorher | nachher |
+|---|---|---|
+| Sprint-Einstiege je Spieler-Minute | 6,89 | 3,13 |
+| davon kürzer als 0,6 s | 49 % | 2 % |
+| Schrittfrequenz über 6 m/s | 9,75 Schritte/s | 4,39 Schritte/s |
+| Schrittlänge über 6 m/s | 0,77 m | 1,72 m |
+| Schrittlänge 3–6 m/s | 0,75 m | 1,38 m |
+| Gleiten des Standfußes über 6 m/s | 10,15 m/s | 0,78 m/s |
+| Gleiten des Standfußes 3–6 m/s | 5,14 m/s | 0,64 m/s |
+
+## Tore, Netz, Ball
+
+- **Kein Anhalten vor Toren:** Der Torflug läuft durchgehend bis ins Netz. Bei 2×/4× wird nur der letzte Flug in Echtzeit gezeigt. Die kurze Ruhe (1,5 s) liegt erst nach Jubel und Rückweg: Die Mannschaften stehen aufgestellt, dann wird angepfiffen.
+- **Ausrichtung:** Tore und Netze stehen richtig: Öffnung zum Feld, Netz hinter der Linie.
+- **Ball:** weiß und mit Schatten am Boden, in der TV-Ansicht etwas größer dargestellt.
+
+## Inszenierung (`staging.ts`)
+
+- **Torjubel:**
+  - Der Torschütze reagiert sofort und läuft jubelnd weg.
+  - Die Mitspieler drehen sich zu ihm, laufen hin oder reißen die Arme hoch.
+  - Spieler und Fans bleiben in Bewegung; die Fans der Torseite springen, die anderen werden still.
+  - Danach stellen sich alle zum Anstoß auf (Schnitt mit Abblende). Die Aufstellung steht 1,5 s, dann wird angepfiffen (Tor → Anpfiff ≈ 7,5 s, Jubelton 7–8 s).
+- **Foul:**
+  - Der Kontakt ist am Tatort zu sehen.
+  - Ein leichtes Foul lässt das Opfer stolpern. Ein hartes Foul bringt es zu Fall; es bleibt liegen und steht wieder auf.
+  - Zeitlich passend zum Pfiff, danach Freistoß bzw. Wiederanpfiff.
+- **Eckball:**
+  - Vor der Ausführung sind Fahne, Ball und Schütze im Bild.
+  - Anlauf und Fußkontakt sind zu sehen, die Kamera folgt dem Flug.
+  - Gilt an allen 4 Ecken, auch auf der Kameraseite.
+  - Die Engine meldet dafür den Schützen im Snapshot (`setPiece.taker`, nur Anzeige).
+
+## Stadion: Editor und Bau
+
+- **Derselbe Bau überall:** Editor (`Stadium3D.tsx`) und Live-Spiel nutzen `buildStadium()` mit `stadiumLayout()`.
+- **Editor (Finanzen → Stadion):**
+  - Drehbares 3D-Modell, startet in schräger Seitenansicht. Drehen und Zoomen mit Maus (ziehen, Rad) und Touch (ein Finger drehen, zwei Finger zoomen/verschieben).
+  - Ansichten „Schräg“, „Oben“ und „TV“ (wie im Spiel).
+  - Änderungen erscheinen sofort. Gerendert wird nur bei Bewegung oder Änderung (schont den iPad-Akku).
+- **Einstellungen je Verein:**
+  - Rasenfarbe; Mähmuster längs, quer oder Schachbrett.
+  - Linienfarbe.
+  - Netz einfarbig oder zweifarbig gestreift.
+  - Form: Arena (runde Ecken), geschlossenes Rechteck oder Einzeltribünen mit offenen Ecken.
+  - Je Seite (Haupttribüne, Gegengerade, Heimkurve, Gästekurve): vorhanden ja/nein, Höhe 1–5, Ränge automatisch/1/2/3.
+  - Dazu wie bisher Tribünen-, Sitz- und Akzentfarbe, Vereinsfarben und Dach.
+- **Plätze = Kapazität:** Das Design verteilt nur die vorhandenen Plätze. Alle Seiten wachsen mit einem gemeinsamen Maßstab, gewichtet nach Höhe, bis die gezeichneten Sitze der Kapazität entsprechen (± 3 %).
+  - Mehr Plätze gibt es nur über den Ausbau mit den bestehenden Kosten.
+  - „Nach dem nächsten Ausbau ansehen“ zeigt das größere Stadion vorab.
+  - Reichen die gewählten Seiten nicht für die Kapazität, baut der Editor eine Seite zusätzlich und zeigt einen Hinweis.
+- **Speichern:** RPC `save_stadium_design` je Verein. Die Prüfung `fd_valid_stadium_design` ist um die neuen Felder erweitert (Migration `20261221000058_stadium_design_3d.sql`).
+  - Bestehende Stadien bekommen Form und Höhen aus ihrem alten Stil: klassisch = offen, modern = Rechteck, Arena = rund, traditionell = hohe Haupttribüne.
+  - Farben und Kapazität bleiben erhalten.
+
+## Zuschauer (`crowd.ts`, `crowdPlan.ts`)
+
+- **Echte Auslastung:**
+  - Die Zuschauerzahl des Spiels wird auf die vorhandenen Ränge verteilt.
+  - Heimkurve und Haupttribüne füllen sich zuerst, Oberränge und Ecken bleiben leerer, die Blöcke sind unterschiedlich dicht.
+  - Leere Plätze zeigen die Sitzfarbe. Ausverkauft sieht voll aus.
+- **Fans nur auf vorhandenen Tribünen.**
+- **Gästeblock:** rund 8 % der Zuschauer (höchstens 10 % der Kapazität), dicht und in Gästefarben, in der Mitte der Gästekurve. Fehlt sie, sitzen die Gäste auf der Gegengerade bzw. Haupttribüne an der Gästeseite (Ersatzblock).
+- **Ultras:** voll besetzter Block in der Mitte der Heimkurve oder im Block der Gruppe, ständig in Bewegung.
+- **Bewegung:** versetzt und dezent, im Shader (keine Einzelobjekte). Bei Toren springen fast alle Fans der Torseite, die anderen werden still.
+- **Fahnen:** wehende Schwenkfahnen der Heimfans, Ultras und Gäste in ihren Designs und eigenen Mustern (1 Zeichenaufruf für alle).
+- **Banner:** Ultras-Banner und Gästebanner hängen an der Brüstung vor ihrem Block, Zaunbanner der Choreo an ihrer Seite. Alle sind vom Spielfeld aus lesbar.
+- **Choreo:** Pappkarten und Blockfahne erscheinen im richtigen Block, mit Muster, Symbol und Text wie im 2D-Editor.
+  - Im Einlauf läuft die Szenenfolge auf derselben Zeitachse wie in 2D, mit Aufdecken.
+  - Danach ist sie zu Spielbeginn und nach der Pause zu sehen; beständige Fahnen und Banner bleiben.
+  - Fehlt die Tribüne, übernimmt der Ersatzblock.
+- **Fankultur wie in 2D:** eigene Fahnen und Ultras oder automatisch erzeugte; Gäste mit eigenen Fahnen oder automatischen.
+
+## Einlauf-Schwenk
+
+- Im Einlauf zeigt die Seite wie bisher die 2D-Choreo. Die 3D-Ansicht wird dabei unsichtbar vorgeladen; ihre Shader werden vorab übersetzt.
+- **Die letzten 5,5 s bis zum Anpfiff:**
+  1. Schrägtotale von der Gegengerade mit der Haupttribüne als Kulisse.
+  2. Hoch über die Heimecke, dann an der Heimtribüne entlang (Fans, Ultras, Fahnen, Choreo).
+  3. Drehung zum Spielfeld und weicher Übergang in die Fernsehkamera.
+- Der Schwenk endet genau mit dem Einlauf und verzögert den Anpfiff nicht. Leere Plätze sind auch hier sichtbar.
+- **„Einlauf überspringen“** beendet den Einlauf sofort, ohne Schwenk.
+- Die Spieler erscheinen erst mit dem Anpfiff. Vorher meldet der Server Platzhalterpositionen.
+
 ## Engine-Änderung: Abpraller nach Paraden
 
 - **Bisher:** Paraden gingen zu 32 % zur Ecke, sonst hielt der Torwart den Ball fest.
@@ -159,7 +261,7 @@ Bilder: `docs/match3d/wing_tv.jpg` (TV-Kamera), `wing_close.jpg` (Kontakte in Na
   - Tempo gegen die KI sofort.
   - Zwei Manager: schneller nur gemeinsam, langsamer sofort.
   - Gleichlauf beider Clients, Ansicht lokal.
-- **Server:** `presenter.test.ts` (Dauer, Torjubel ≈ 7,5 s), `wsServer.test.ts` (Tempo-Abstimmung).
+- **Server:** `presenter.test.ts` (Dauer, Tor → Wiederanstoß ≈ 7,5 s, kein Anhalten im Torflug, Haltezeit nur an der Neuaufstellung), `wsServer.test.ts` (Tempo-Abstimmung).
 
 ## Messwerte (Stand dieses Pakets)
 
@@ -181,8 +283,8 @@ Bilder der Messpartie: `docs/match3d/match_full.jpg`.
 
 ## Bekannte Schwächen
 
-- **Sprint:** Die natürliche Geschwindigkeit des Sprint-Clips beträgt 5,8 m/s, die Engine erreicht bis 8,6 m/s. Der Ausgleich läuft über eine höhere Schrittfrequenz (bis 1,8×) und wirkt bei Topspeed etwas hektisch.
+- **Sprint bei Topspeed:** Der neue Sprint-Clip läuft ≈ 7 m/s, die Engine erreicht bis 8,6 m/s. Darüber wird der Clip leicht beschleunigt (begrenzt). Das Zappeln ist behoben (siehe „Gangart“).
 - **Ballannahme:** Der Annahmepunkt kann um ≈ 0,5 m vom Fuß abweichen, wenn der Spieler im letzten Moment die Richtung ändert. Der Ball wird dann kurz nachgeführt.
 - **Downloadgröße:** Die Modelle haben ≈ 5 MB (gzip ≈ 2,4 MB). Komprimierung (Meshopt/Draco) ist noch nicht eingesetzt.
-- **Noch nicht genutzte Bewegungen:** Einwurf, Foul/Stolpern und Drehung mit Ball. Einwürfe werden als normaler Pass gezeigt.
+- **Noch nicht genutzte Bewegungen:** Einwurf und Drehung mit Ball. Einwürfe werden als normaler Pass gezeigt.
 - **Bildrate:** Auf echter GPU und auf dem iPad ist sie noch nicht gemessen.

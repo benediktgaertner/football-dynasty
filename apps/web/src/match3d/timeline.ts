@@ -65,11 +65,20 @@ export class Timeline {
   frameAt(T: number): Frame | null { const i = this.index(T); return i >= 0 ? this.frames[i]! : null; }
 
   /** Spielerposition zum (gebrochenen) Tick T: Catmull-Rom über die Bilder, ohne über Schnitte zu glätten */
+  /** Vor dem Anpfiff (Einlauf) meldet der Server alle Spieler auf (0, 0): Platzhalter, nicht zeigen */
+  private placeholder = new WeakMap<Frame, boolean>();
+  isPlaceholder(fr: Frame): boolean {
+    let v = this.placeholder.get(fr);
+    if (v === undefined) { v = fr.s.players.length > 0 && fr.s.players.every((p) => p[1] === 0 && p[2] === 0); this.placeholder.set(fr, v); }
+    return v;
+  }
+
   playerPos(id: string, T: number, out: [number, number] = [0, 0]): [number, number] | null {
     const f = this.frames;
     const i = this.index(T);
     if (i < 0) return null;
     const a = f[i]!, b = f[Math.min(f.length - 1, i + 1)]!;
+    if (this.isPlaceholder(a)) return null;
     const pa = find(a.s, id), pb = find(b.s, id);
     if (!pa) return pb ? (out[0] = pb[0], out[1] = pb[1], out) : null;
     // Schnitt: nur wer wirklich versetzt wurde, springt (wer sichtbar weiterläuft, wird weiter geglättet)

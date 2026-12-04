@@ -136,4 +136,44 @@ test.describe('3D-Ansicht & Tempo', () => {
     await expect(away.getByTestId('match-3d-canvas')).toHaveCount(1);
     expect((await st(away)).tempo.value).toBe(1);
   });
+
+  test('Einlauf: 2D-Choreo, dann 3D-Schwenk (Schrägtotale → Heimtribüne → TV) bis zum Anpfiff; eigenes Stadion, wenige Zuschauer', async ({ page }) => {
+    await open(page, fx('walkout-custom'));
+    await page.waitForFunction(() => { const s = (window as any).__fd.state(); return s.status === 'waiting' && !!s.walkoutEndsAt; });
+    const rem = () => page.evaluate(() => ((window as any).__fd.state().walkoutEndsAt ?? 0) - Date.now());
+    const box = () => page.evaluate(() => { const el = document.querySelector('[data-testid="match-3d-box"]'); return el ? getComputedStyle(el).display : 'none-mounted'; });
+    const probe = () => page.evaluate(() => { const h = (window as any).__m3dMatch; return h ? { pan: h.probe.pan, cam: h.probe.cam, crowd: h.crowd } : null; });
+    // erst 2D (Choreo, Aufstellung), 3D schon vorgeladen, aber unsichtbar
+    expect(await rem()).toBeGreaterThan(6000);
+    expect(await box()).toBe('none');
+    // die letzten 5,5 s: 3D-Schwenk
+    await page.waitForFunction(() => ((window as any).__fd.state().walkoutEndsAt ?? 0) - Date.now() < 4000, null, { timeout: 20_000 });
+    expect(await box()).not.toBe('none');
+    await page.waitForFunction(() => { const h = (window as any).__m3dMatch; return h && h.probe.pan > 0 && h.probe.pan < 1; }, null, { timeout: 10_000 });
+    const mid = (await probe())!;
+    // echte Zuschauerzahl (35 % von 30.000), Gästekurve fehlt ⇒ Gäste-Ersatzblock auf der Gegengerade
+    expect(Math.abs(mid.crowd.attendance - 10500) / 10500).toBeLessThan(0.03);
+    expect(mid.crowd.soldOut).toBe(false);
+    expect(mid.crowd.away).toMatchObject({ side: 'back', fallback: true });
+    // Anpfiff: Schwenk vorbei, Fernsehkamera auf der Haupttribüne
+    await running(page);
+    await page.waitForTimeout(800);
+    const after = (await probe())!;
+    expect(after.pan).toBe(-1);
+    expect(after.cam[1]).toBeGreaterThan(90); // Platz-y der Kamera ≈ 68 + 30
+    expect(after.cam[2]).toBeGreaterThan(15);
+    expect(await box()).not.toBe('none');
+  });
+
+  test('Einlauf überspringen: kein Schwenk, sofort Fernsehkamera', async ({ page }) => {
+    await open(page, fx('walkout-full'));
+    await kickoff(page);
+    await running(page);
+    await ready3d(page);
+    await page.waitForTimeout(500);
+    const pr = await page.evaluate(() => { const h = (window as any).__m3dMatch; return { pan: h.probe.pan, cam: h.probe.cam, crowd: h.crowd }; });
+    expect(pr.pan).toBe(-1);
+    expect(pr.cam[1]).toBeGreaterThan(90);
+    expect(pr.crowd.soldOut).toBe(true);
+  });
 });

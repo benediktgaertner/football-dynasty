@@ -13,6 +13,8 @@ import { MatchView3D, type View3DHandle } from '../src/match3d/MatchView3D';
 import { localMatch } from './localMatch';
 import { WING_TEAMS, wingAttackSource } from './wingAttack';
 import { Stadium3D } from '../src/match3d/Stadium3D';
+import { fanSetup } from '../src/match3d/crowd';
+import { TEMPLATES } from '../src/lib/choreo/model';
 import type { StadiumDesign } from '../src/lib/matchClient';
 
 const q = new URLSearchParams(location.search);
@@ -224,10 +226,24 @@ function stadiumView() {
   const api: Record<string, unknown> = { ready: false };
   (window as unknown as Record<string, unknown>).__m3d = api;
   const design = designParam() ?? {};
+  const homeColor = q.get('home') ?? '#c8102e', awayColor = q.get('away') ?? '#1d4ed8';
+  // fans=1: Fankultur wie im Spiel (automatische Fahnen/Ultras beider Vereine, Derby-Choreo mit Zaunbanner)
+  const fans = q.get('fans') ? (() => {
+    const t = (id: string, name: string, short: string, color: string, alt: string) => ({ clubId: id, name, shortName: short, color, colorAlt: alt, control: 'ai' as const });
+    const f = fanSetup(null, { home: t('c0ffee00-0000-4000-8000-000000000001', 'SV Rotweiß', 'SVR', homeColor, '#ffffff'), away: t('c0ffee00-0000-4000-8000-000000000002', 'Blau-Gelb 04', 'BG04', awayColor, '#facc15') }, awayColor);
+    const tpl = TEMPLATES.find((x) => x.key === (q.get('choreo') ?? 'derby'))!;
+    f.choreo = tpl.build({ primary: homeColor, secondary: '#ffffff', short: 'SVR', tiers: 2, closed: false });
+    f.important = true;
+    return f;
+  })() : null;
   function App() {
     return createElement(Stadium3D, {
-      design, capacity: Number(q.get('cap') ?? 25000), fill: Number(q.get('fill') ?? 0.8), homeColor: q.get('home') ?? '#c8102e', awayColor: q.get('away') ?? '#1d4ed8',
-      className: 'stadium3d', onStadium: (st, a) => { api.stadium = st; api.layout = st.layout; api.camera = a.camera; api.render = a.render; api.ready = true; },
+      design, capacity: Number(q.get('cap') ?? 25000), fill: Number(q.get('fill') ?? 0.8), homeColor, awayColor, fans,
+      className: 'stadium3d', onStadium: (st, a) => {
+        api.stadium = st; api.layout = st.layout; api.camera = a.camera; api.render = a.render; api.crowd = st.crowd; api.ready = true;
+        // Prüfstand: Zeitpunkt setzen (Sekunden, Einlauf-ms oder null, Minute) und neu zeichnen
+        api.at = (t: number, walkMs: number | null, minute = 0) => { st.crowd.update(t, 0.016, { walkout: walkMs === null ? null : { elapsedMs: walkMs, totalMs: 60000 }, minute }); a.render(); };
+      },
     });
   }
   const root = document.getElementById('root')!;
