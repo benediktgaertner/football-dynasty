@@ -5,7 +5,7 @@ Die Partie startet im Spielbild der Match-Seite in der **3D-TV-Ansicht**. „▦
 ## Ablauf und Dauer
 
 - **Spieldauer:** 0,1 s Bewegung je Tick, in Echtzeit abgespielt (10 Ticks/s). Die Partie dauert ≈ 6 min (2 × 3 min) plus 1,5 s stehende Aufstellung vor jedem Wiederanstoß nach Tor (Tor → Anpfiff ≈ 7,5 s) und 3 s Halbzeitpause, also 6–8 min.
-  - Gemessen über den normalen Match-Einstieg (Prüfstand mit echtem Match-Server, 1×): Anstoß → Abpfiff **363 s** (1. Halbzeit 180,0 s, 2. Halbzeit 180,1 s, Pause 3,1 s, 4 Tore).
+  - Gemessen über den normalen Match-Einstieg (Prüfstand mit echtem Match-Server, 1×): Anstoß → Abpfiff **367,6 s ≈ 6:08 min** (1. Halbzeit 182,9 s, 2. Halbzeit 181,7 s, Pause 3,0 s, 3 Tore mit je 1,5 s stehender Aufstellung vor dem Wiederanstoß).
   - Erlebte ≈ 3 min kamen vom **alten Match-Server auf Fly** (halbes Tempo von vorher). Nach dem Fly-Deploy dauert die Partie überall ≈ 6 min.
 - **Tempo (1× / 2× / 4×):**
   - Gegen die KI wirkt die Wahl des Managers sofort.
@@ -272,7 +272,7 @@ Gemessen nur im Container mit Software-Rendering (Chromium + SwiftShader, keine 
 
 | Messung | Wert |
 |---|---|
-| Spieldauer Anstoß → Abpfiff (1×, normaler Match-Einstieg, echter Match-Server) | 363 s Spielzeit + 1,5 s je Wiederanstoß nach Tor (4 Tore ⇒ ≈ 369 s ≈ 6:09 min) |
+| Spieldauer Anstoß → Abpfiff (1×, normaler Match-Einstieg, echter Match-Server) | 367,6 s ≈ 6:08 min (3 Tore; 360 s Spiel + 3 s Pause + 1,5 s je Wiederanstoß nach Tor) |
 | Tor → Wiederanstoß (Echtzeit, 1×) | 7–8 s (Presenter-Test), E2E Heim- und Auswärtstor im Bereich 6,4–9 s |
 | Bildrate TV-Ansicht, eigenes Stadion, 35 % Auslastung (1280 × 720) | Median 9 fps (8–10) |
 | Bildrate TV-Ansicht, ausverkauft (≈ 30.000, 20 Fahnen) | 1280 × 720: Median 8 fps (8–9) · 1024 × 768: Median 8 fps (7–8) |
