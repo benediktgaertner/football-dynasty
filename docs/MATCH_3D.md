@@ -5,8 +5,9 @@ Die Partie startet im Spielbild der Match-Seite in der **3D-TV-Ansicht**. „▦
 ## Ablauf und Dauer
 
 - **Spieldauer:** 0,1 s Bewegung je Tick, abgespielt mit `MATCH_PLAYBACK_SPEED` 1,1 (`packages/shared/src/constants.ts`, 90,9 ms je Tick, 11 Ticks/s). Die Simulation dauert 327 s (2 × 2:44 min). Dazu kommen 3 s Halbzeitpause und je Tor 2 s stehende Aufstellung vor dem Wiederanstoß (Tor → Anpfiff ≈ 7,5 s). Eine Partie dauert damit 5:30–5:45 min.
-  - Gemessen in der 3D-Live-Ansicht (Prüfstand mit echtem Match-Server, 1×, Endstand des Pakets): Anstoß → Abpfiff **336,5 s ≈ 5:37 min** (1. Halbzeit 167,9 s, Pause 2,9 s, 2. Halbzeit 165,7 s, 3:1).
-  - In derselben Partie: Taktikwechsel und Einwechslung live ausgeführt; 13 Abschlüsse auf das rechte und 11 auf das linke Tor. Alle 4 Tore fliegen ohne Stocken (0 ms) über die Linie, 1,9 m ins Netz, zwischen den Pfosten.
+  - Gemessen in der 3D-Live-Ansicht (Prüfstand mit echtem Match-Server, 1×, Endstand des Pakets): Anstoß → Abpfiff **336,3 s ≈ 5:36 min** (1. Halbzeit 167,8 s, Pause 2,8 s, 2. Halbzeit 165,7 s, 1:2).
+  - In derselben Partie: Taktikwechsel und Einwechslung live ausgeführt; 9 Abschlüsse auf das rechte und 11 auf das linke Tor. Alle 3 Tore fliegen ohne Stocken (0 ms) über die Linie, 1,9 m ins Netz, zwischen den Pfosten.
+  - Durchgehend 3D: 0 Bilder ohne 3D-Ansicht, 0 Spielersprünge ohne Schnitt, 12 harte Schnitte (nur Neuaufstellungen: Anstoß, Halbzeit, Ecke), 13 einzeln versetzte Spieler liefen sichtbar hin.
   - Gezeigt laufen Spieler damit höchstens ≈ 34 km/h (8,6 m/s × 1,1). Engine-Physik, Spieluhr und Ergebnisse sind unverändert; nur die Wiedergabe ist 10 % schneller.
 - **Tempo (1× / 2× / 4×):**
   - Gegen die KI wirkt die Wahl des Managers sofort.
@@ -326,7 +327,11 @@ Gemessen nur im Container mit Software-Rendering (Chromium + SwiftShader, keine 
 
 | Messung | Wert |
 |---|---|
-| Spieldauer Anstoß → Abpfiff (1×, 3D-Live-Ansicht, echter Match-Server) | 336,5 s ≈ 5:37 min (4 Tore; 327 s Spiel + 3 s Pause + 2 s je Wiederanstoß nach Tor) |
+| Spieldauer Anstoß → Abpfiff (1×, 3D-Live-Ansicht, echter Match-Server) | 336,3 s ≈ 5:36 min (3 Tore; 327 s Spiel + 3 s Pause + 2 s je Wiederanstoß nach Tor) |
+| Messumgebung ganze Partie | Chromium headless, SwiftShader (keine GPU), Fenster 1280 × 800, 3D-Bild 960 × 540, DPR 1; Faktor automatisch (startet bei 1,5, regelt bei < 45 fps auf 1 herunter ⇒ Puffer 960 × 540) |
+| Bildrate ganze Partie (3D-Live, 960 × 540) | Median 7 fps (7–8), Draw Calls 71–103 |
+| Durchgehend 3D (ganze Partie) | 0 Bilder ohne 3D, 0 Sprünge ohne Schnitt (erster Messlauf dieses Pakets: 14), 12 harte Schnitte, 13 Aufholläufe; größte Spielerbewegung je Bild ohne Schnitt 1,72 m (bei 7–8 fps) |
+| Gleicher Angriff vorher/nachher (Seed m3d-1, 0–26 s, 1280 × 720, 25 fps, Faktor 1,5 fest ⇒ Puffer 1920 × 1080) | Abblendbilder 30 → 0; Ballsprung bis 14,3 m → keiner (Ball im Bogen an den Ausführungsort, höchstens 1,97 m je Bild beim Schuss) |
 | Tor → Wiederanstoß (Echtzeit, 1×) | 7–8 s (Presenter-Test), E2E Heim- und Auswärtstor im Bereich 6,4–9 s |
 | Bildrate TV-Ansicht, eigenes Stadion, 35 % Auslastung (1280 × 720) | Median 9 fps (8–10) |
 | Bildrate TV-Ansicht, ausverkauft (≈ 30.000, 20 Fahnen) | 1280 × 720: Median 8 fps (8–9) · 1024 × 768: Median 8 fps (7–8) |
@@ -334,7 +339,7 @@ Gemessen nur im Container mit Software-Rendering (Chromium + SwiftShader, keine 
 | Bildrate vorher (ohne Zuschauer-Shader, gleiche Messung) | Median 9 fps |
 | Umschalten 2D-Einlauf → 3D-Schwenk | einmalig ≈ 0,5 s Bildabstand (vorher 1,7 s), keine Shader-Übersetzung mehr |
 | Draw Calls / Dreiecke (TV-Ansicht) | 90–122 / ≈ 150 000 |
-| Abstand Bild ↔ Server | 1×: ≈ 6 Ticks, 2×: ≈ 8 Ticks, 4×: ≈ 8 Ticks (E2E bei 7 fps; gezeigtes Tempo 4×: 45,4 Ticks/s bei 45,0 Ticks/s Server) |
+| Abstand Bild ↔ Server | 1×: ≈ 7,8 Ticks, 2×: ≈ 8,6 Ticks, 4×: ≈ 8,0 Ticks (E2E bei 7–8 fps; gezeigtes Tempo 4×: 45,4 Ticks/s bei 45,4 Ticks/s Server); zwei Manager bei 4×: beide ≈ 5,9 Ticks (4 fps je Client) |
 
 **Auf dem iPad noch zu messen:** Bildrate in TV-Ansicht und Schwenk. Hinweise liefern `__fd.view3d()` im Prüfstand (fps, Draw Calls, Dreiecke, Programme) bzw. die HUD-Zeile in `m3d.html?hud=1`. Mit `prefers-reduced-motion` stehen Zuschauer und Fahnen still.
 
@@ -346,4 +351,7 @@ Gemessen nur im Container mit Software-Rendering (Chromium + SwiftShader, keine 
 - **Ballannahme:** Der Annahmepunkt kann um ≈ 0,5 m vom Fuß abweichen, wenn der Spieler im letzten Moment die Richtung ändert. Der Ball wird dann kurz nachgeführt.
 - **Downloadgröße:** Die Modelle haben ≈ 5 MB (gzip ≈ 2,4 MB). Komprimierung (Meshopt/Draco) ist noch nicht eingesetzt.
 - **Noch nicht genutzte Bewegungen:** Einwurf und Drehung mit Ball. Einwürfe werden als normaler Pass gezeigt.
-- **Bildrate:** Auf echter GPU und auf dem iPad ist sie noch nicht gemessen.
+- **Bildrate:** Auf echter GPU und auf dem iPad ist sie noch nicht gemessen. Im Container (SwiftShader) regelt die Automatik die Überabtastung auf 1 herunter; die Schärfegewinne durch 1,5×/2× zeigen sich dort nur mit festem Faktor (`?pr=1.5`).
+- **Aufholläufe bei Szenenwechseln:** Versetzt der Server einzelne Spieler um bis zu 12 m (Einwurf, Freistoß), laufen sie in 0,6–2 s hin (Spitze ≈ 9 m/s). Das ist sichtbar schneller als der Rest, aber kein Sprung; weiter Versetzte werden geschnitten.
+- **Annahmebild in den Serverdaten:** Im Bild, in dem ein Flug endet, liegt der Ball schon am Fuß des laufenden Empfängers (bis ≈ 43 m/s scheinbarer Ballweg). Die 3D-Ansicht überbrückt das (`ball.ts`, Übergang ≈ 0,1 s); die Ursache in der Engine ist nicht behoben.
+- **Einlauf:** Vor dem Anpfiff läuft weiterhin die 2D-Choreografie, nur die letzten 5,5 s sind der 3D-Schwenk. Von Anstoß bis Abpfiff ist alles 3D.
