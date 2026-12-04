@@ -281,6 +281,8 @@ export interface Crowd {
   group: THREE.Group;
   plan: CrowdPlan;
   stats: CrowdStats;
+  /** alle eigenen Texturen (Vorab-Hochladen, solange die Ansicht noch verborgen ist) */
+  textures: readonly THREE.Texture[];
   /** Material der Sitzfläche eines Rangs */
   seatMaterial(s: StandSection): THREE.Material;
   /** Torjubel: Fans der Seite springen, die anderen werden still */
@@ -626,7 +628,7 @@ objectNormal.xy = fdRot(objectNormal.xy, fdA);`)
   const persistent = new Set((choreo?.elements ?? []).filter((e) => e.persist).map((e) => `el:${e.id}`));
 
   return {
-    group, plan, stats,
+    group, plan, stats, textures,
     seatMaterial: (s) => seatMats.get(s.id)!,
     cheer(side) {
       if (side === 'home') { mood.goalHome = 1; mood.goalAway = 0; } else { mood.goalAway = 1; mood.goalHome = 0; }

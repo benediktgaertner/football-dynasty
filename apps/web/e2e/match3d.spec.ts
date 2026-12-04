@@ -146,6 +146,10 @@ test.describe('3D-Ansicht & Tempo', () => {
     // erst 2D (Choreo, Aufstellung), 3D schon vorgeladen, aber unsichtbar
     expect(await rem()).toBeGreaterThan(6000);
     expect(await box()).toBe('none');
+    // vor dem Umschalten: alle Shader schon übersetzt (kein Hänger beim Sichtbarwerden)
+    await page.waitForFunction(() => ((window as any).__fd.state().walkoutEndsAt ?? 0) - Date.now() < 5900, null, { timeout: 20_000 });
+    const progs0 = await page.evaluate(() => (window as any).__m3dMatch.stats.programs as number);
+    expect(progs0).toBeGreaterThan(10);
     // die letzten 5,5 s: 3D-Schwenk
     await page.waitForFunction(() => ((window as any).__fd.state().walkoutEndsAt ?? 0) - Date.now() < 4000, null, { timeout: 20_000 });
     expect(await box()).not.toBe('none');
@@ -155,11 +159,14 @@ test.describe('3D-Ansicht & Tempo', () => {
     expect(Math.abs(mid.crowd.attendance - 10500) / 10500).toBeLessThan(0.03);
     expect(mid.crowd.soldOut).toBe(false);
     expect(mid.crowd.away).toMatchObject({ side: 'back', fallback: true });
+    // Choreo zur richtigen Zeit im richtigen Block: im Schwenk steht die Blockfahne (2. Szene) in der Heimkurve
+    expect(mid.crowd.choreo.map((c: { el: string; section: string }) => `${c.el}@${c.section.split('#')[0]}`)).toContain('db@home');
     // Anpfiff: Schwenk vorbei, Fernsehkamera auf der Haupttribüne
     await running(page);
     await page.waitForTimeout(800);
     const after = (await probe())!;
     expect(after.pan).toBe(-1);
+    expect(await page.evaluate(() => (window as any).__m3dMatch.stats.programs)).toBe(progs0);
     expect(after.cam[1]).toBeGreaterThan(90); // Platz-y der Kamera ≈ 68 + 30
     expect(after.cam[2]).toBeGreaterThan(15);
     expect(await box()).not.toBe('none');

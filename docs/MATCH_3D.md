@@ -227,12 +227,15 @@ python3 scripts/blender/make_faces.py
 
 ## Einlauf-Schwenk
 
-- Im Einlauf zeigt die Seite wie bisher die 2D-Choreo. Die 3D-Ansicht wird dabei unsichtbar vorgeladen; ihre Shader werden vorab übersetzt.
+- Im Einlauf zeigt die Seite wie bisher die 2D-Choreo. Die 3D-Ansicht wird dabei unsichtbar vorgeladen:
+  - Alle Shader werden vorab übersetzt, auch die der Spieler und die Schattenvarianten (ein Zeichendurchgang mit 1 Pixel). Danach wird je Bild eine Textur hochgeladen (Zuschauer, Choreo, Fahnen, Banner).
+  - Beim Umschalten in den Schwenk wird kein Shader mehr übersetzt (Test prüft die Programmzahl). Im Software-Rendering sank der einmalige Bildabstand beim Umschalten von 1,7 s auf ≈ 0,5 s; auf echter GPU nicht gemessen.
 - **Die letzten 5,5 s bis zum Anpfiff:**
   1. Schrägtotale von der Gegengerade mit der Haupttribüne als Kulisse.
   2. Hoch über die Heimecke, dann an der Heimtribüne entlang (Fans, Ultras, Fahnen, Choreo).
   3. Drehung zum Spielfeld und weicher Übergang in die Fernsehkamera.
 - Der Schwenk endet genau mit dem Einlauf und verzögert den Anpfiff nicht. Leere Plätze sind auch hier sichtbar.
+- Die Choreo folgt der Szenenfolge: Endet sie mit Karten oder Blockfahne (alle Vorlagen außer „Finale“), steht diese im Schwenk in der Heimkurve.
 - **„Einlauf überspringen“** beendet den Einlauf sofort, ohne Schwenk.
 - Die Spieler erscheinen erst mit dem Anpfiff. Vorher meldet der Server Platzhalterpositionen.
 
@@ -265,21 +268,21 @@ Bilder: `docs/match3d/wing_tv.jpg` (TV-Kamera), `wing_close.jpg` (Kontakte in Na
 
 ## Messwerte (Stand dieses Pakets)
 
-Gemessen nur im Container mit Software-Rendering (Chromium + SwiftShader, keine GPU, 1280 × 720). Ein iPad konnte hier nicht gemessen werden. Die Werte sind eine Untergrenze und keine Aussage über echte Geräte.
+Gemessen nur im Container mit Software-Rendering (Chromium + SwiftShader, keine GPU). **Ein iPad stand nicht zur Verfügung.** Die Werte sind eine Untergrenze und keine Aussage über echte Geräte.
 
 | Messung | Wert |
 |---|---|
-| Spieldauer Anstoß → Abpfiff (1×, komplette Partie gegen die KI im Spielbild der Match-Seite) | 374 s ≈ 6:14 min (Abtastung alle 5 s) |
-| Spieler im Bild | 22 |
-| Bildrate (SwiftShader, 1280 × 720) | Median 9 fps, Minimum 8, Maximum 10 |
-| Bildrate mit zwei Manager-Tabs gleichzeitig | 2–4 fps je Tab |
-| Draw Calls / Dreiecke | 125 / ≈ 176 000 |
-| Abstand Bild ↔ Server | ≤ 9,5 Ticks (≈ 1 s, davon 0,8 s gewollter Vorlauf) |
-| Schnitte (Abblende) je Partie | 31 Neuaufstellungen, 14 Ballversetzungen (Aus → Standard) |
+| Spieldauer Anstoß → Abpfiff (1×, normaler Match-Einstieg, echter Match-Server) | 363 s Spielzeit + 1,5 s je Wiederanstoß nach Tor (4 Tore ⇒ ≈ 369 s ≈ 6:09 min) |
+| Tor → Wiederanstoß (Echtzeit, 1×) | 7–8 s (Presenter-Test), E2E Heim- und Auswärtstor im Bereich 6,4–9 s |
+| Bildrate TV-Ansicht, eigenes Stadion, 35 % Auslastung (1280 × 720) | Median 9 fps (8–10) |
+| Bildrate TV-Ansicht, ausverkauft (≈ 30.000, 20 Fahnen) | 1280 × 720: Median 8 fps (8–9) · 1024 × 768: Median 8 fps (7–8) |
+| Bildrate im Einlauf-Schwenk | Median 8–9 fps |
+| Bildrate vorher (ohne Zuschauer-Shader, gleiche Messung) | Median 9 fps |
+| Umschalten 2D-Einlauf → 3D-Schwenk | einmalig ≈ 0,5 s Bildabstand (vorher 1,7 s), keine Shader-Übersetzung mehr |
+| Draw Calls / Dreiecke (TV-Ansicht) | 90–122 / ≈ 150 000 |
+| Abstand Bild ↔ Server | 1×: ≈ 6 Ticks, 4×: ≈ 15 Ticks (ohne Nebenlast) |
 
-Bilder der Messpartie: `docs/match3d/match_full.jpg`.
-
-**Auf dem iPad noch zu messen:** Bildrate in der TV-Ansicht. Hinweise auf Engpässe liefern die Werte `__fd.view3d()` im Prüfstand bzw. die HUD-Zeile in `m3d.html?hud=1` (Draw Calls, Dreiecke).
+**Auf dem iPad noch zu messen:** Bildrate in TV-Ansicht und Schwenk. Hinweise liefern `__fd.view3d()` im Prüfstand (fps, Draw Calls, Dreiecke, Programme) bzw. die HUD-Zeile in `m3d.html?hud=1`. Mit `prefers-reduced-motion` stehen Zuschauer und Fahnen still.
 
 ## Bekannte Schwächen
 

@@ -31,6 +31,11 @@ export const CHOREOS: Record<string, unknown> = {
     { id: 'fl', kind: 'flags', s0: 2, s1: 2, persist: true, regions: [{ side: 'S', from: 0.3, to: 0.7 }], flag: { shape: 'rect', pattern: 'solid', colors: ['#ffff00'] }, size: 'swing_l', count: 10 },
     { id: 'bn', kind: 'banner', s0: 0, s1: 2, persist: true, x: 52, y: 74.2, w: 20, h: 2, rot: 0, text: 'TEST', colors: ['#00ff00', '#000000'] },
     { id: 'cf', kind: 'confetti', s0: 2, s1: 2, regions: [{ side: 'N' }], colors: ['#ff8800'], density: 3 }] },
+  /** wie die Vorlage „Derby“: Karten, dann Blockfahne in der Heimkurve bis zum Anpfiff (Einlauf-Schwenk zeigt sie in 3D) */
+  derby: { v: 2, pattern: 'checker', colors: ['#c8102e', '#ffffff'], text: 'DERBY', motif: 'lion', block: 'home_curve', scenes: [{ dur: 7 }, { dur: 7 }], elements: [
+    { id: 'dc', kind: 'cards', s0: 0, s1: 0, regions: [{ side: 'W' }], pattern: 'checker', colors: ['#c8102e', '#ffffff'], reveal: 'sweep', text: 'DERBY', motif: 'lion' },
+    { id: 'db', kind: 'blockflag', s0: 1, s1: 1, regions: [{ side: 'W' }], pattern: 'stripes', colors: ['#c8102e', '#ffffff'], reveal: 'down', text: 'FCD', motif: 'crest' },
+    { id: 'dn', kind: 'banner', s0: 0, s1: 1, persist: true, x: 52, y: 74.2, w: 24, h: 2, rot: 0, text: 'NUR DER FCD', colors: ['#c8102e', '#ffffff'] }] },
   whole: { v: 2, pattern: 'stripes', colors: ['#ff00ff'], scenes: [{ dur: 8 }], elements: [{ id: 'all', kind: 'cards', s0: 0, s1: 0, regions: ['N', 'S', 'W', 'E', 'NW', 'NE', 'SW', 'SE'].map((side) => ({ side })), pattern: 'solid', colors: ['#ff00ff'], reveal: 'none', text: '', motif: 'none' }] },
   upper: { v: 2, pattern: 'stripes', colors: ['#00ffff'], scenes: [{ dur: 8 }], elements: [{ id: 'up', kind: 'cards', s0: 0, s1: 0, regions: [{ side: 'N', tiers: ['upper'] }, { side: 'S', tiers: ['lower'] }], pattern: 'solid', colors: ['#00ffff'], reveal: 'none', text: '', motif: 'none' }] },
   heavy: { v: 2, pattern: 'stripes', colors: ['#ff00ff'], scenes: [{ dur: 8 }], elements: [
@@ -66,7 +71,7 @@ export const CASES: Record<string, Case> = {
   'choreo-heavy': { kind: 'league', homeHuman: true, awayHuman: false, anthem: true, choreo: 'heavy', capacity: 50000, style: 'modern' },
   'choreo-none': { kind: 'league', homeHuman: true, awayHuman: false, anthem: true, capacity: 50000, style: 'modern' },
   // Einlauf-Schwenk in 3D: eigenes asymmetrisches Stadion (ohne Gästekurve ⇒ Gäste-Ersatzblock), wenig Zuschauer bzw. ausverkauft
-  'walkout-custom': { kind: 'league', homeHuman: true, awayHuman: false, anthem: false, choreo: 'show', fill: 0.35,
+  'walkout-custom': { kind: 'league', homeHuman: true, awayHuman: false, anthem: false, choreo: 'derby', fill: 0.35,
     design: { style: 'classic', shape: 'open', sides: { main: { h: 5, tiers: 2 }, back: { h: 1, tiers: 1 }, home: { h: 3 }, away: { on: false } } } },
   'walkout-full': { kind: 'league', homeHuman: true, awayHuman: false, anthem: false, choreo: 'show', fill: 1, style: 'arena' },
   // Seeds mit frühem Tor (gesucht mit e2e/findGoalSeed.ts): Heimtor nach ≈ 38 s, Auswärtstor nach ≈ 28 s (Echtzeit, 10 Ticks/s)

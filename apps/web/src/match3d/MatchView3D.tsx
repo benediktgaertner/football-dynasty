@@ -21,6 +21,8 @@ export interface View3DStats {
   fps: number; tick: number; players: number; drawCalls: number; triangles: number; lead: number; tps: number;
   /** Abblenden: Szenenwechsel (Neuaufstellung) bzw. versetzter Ball */
   cuts: number; ballCuts: number;
+  /** übersetzte Shaderprogramme (alle schon in der Vorladezeit, siehe idle) */
+  programs?: number;
 }
 export interface View3DHandle {
   /** aktuell gezeigter Tick (für Ton und Anzeigen im Gleichlauf mit dem Bild) */
@@ -271,6 +273,8 @@ export function MatchView3D({ source, teams, homeColor, awayColor, stadium, slow
     let lastScene = -1, fadeUntil = 0;
     let lastScore: [number, number] | null = null;
     let precompiled = false;
+    const warm = new Set<THREE.Texture>();
+    let warmDrawn = false;
     let fpsAcc = 0, fpsN = 0, fpsT = lastNow;
     const loop = () => {
       if (disposed) return;
@@ -278,9 +282,35 @@ export function MatchView3D({ source, teams, homeColor, awayColor, stadium, slow
       const now = clockNow();
       const dt = Math.min(0.1, (now - lastNow) / 1000);
       lastNow = now;
-      // vorgeladen (Einlauf in 2D): nichts zeichnen; Shader einmal vorab übersetzen (kein Hänger beim Umschalten)
+      // vorgeladen (Einlauf in 2D): nichts zeichnen; Shader einmal vorab übersetzen und danach je Bild eine Textur
+      // hochladen (Zuschauer, Choreo, Fahnen, Banner, Werbung) – kein Hänger beim Umschalten in den Schwenk
       if (live.current.idle) {
-        if (!precompiled && director) { precompiled = true; ensurePlayers(); renderer.compile(scene, cam); }
+        tl.sync();
+        ensurePlayers();
+        if (!precompiled && director && director.players.size > 0) {
+          precompiled = true; renderer.compile(scene, cam);
+          scene.traverse((o) => {
+            const m = (o as THREE.Mesh).material;
+            for (const mm of Array.isArray(m) ? m : m ? [m] : []) for (const v of Object.values(mm)) if (v instanceof THREE.Texture) warm.add(v);
+          });
+          for (const t of stad.crowd.textures) warm.add(t);
+        } else if (!warmDrawn && director) {
+          // einmal wirklich zeichnen (nur 1 Pixel, alle Spieler sichtbar): übersetzt auch Schatten- und Sondervarianten
+          warmDrawn = true;
+          const shown: THREE.Object3D[] = [];
+          for (const p of director.players.values()) if (!p.inst.root.visible) { p.inst.root.visible = true; shown.push(p.inst.root); }
+          renderer.setScissorTest(true);
+          renderer.setScissor(0, 0, 1, 1);
+          renderer.render(scene, cam);
+          renderer.setScissorTest(false);
+          for (const p of shown) p.visible = false;
+        } else if (warm.size) {
+          const t = warm.values().next().value!;
+          warm.delete(t);
+          renderer.initTexture(t);
+        }
+        fpsN = 0; fpsT = now; // Bildrate erst ab dem ersten sichtbaren Bild messen
+        stats.programs = renderer.info.programs?.length ?? 0;
         return;
       }
       tl.sync();
@@ -346,6 +376,7 @@ export function MatchView3D({ source, teams, homeColor, awayColor, stadium, slow
         fpsN = 0; fpsAcc = 0; fpsT = now;
         stats.drawCalls = renderer.info.render.calls;
         stats.triangles = renderer.info.render.triangles;
+        stats.programs = renderer.info.programs?.length ?? 0;
         stats.players = director ? [...director.players.values()].filter((p) => p.visible).length : 0;
         stats.tps = Math.round(clock.ticksPerSecond * 10) / 10;
       }
