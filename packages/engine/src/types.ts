@@ -164,7 +164,7 @@ export interface Snapshot {
   /** Art des fliegenden Balls (Darstellung): flach, hoch, Steilpass, Flanke, Schuss, Standard */
   ballKind?: 'ground' | 'lofted' | 'through' | 'cross' | 'shot' | 'set_piece' | null;
   /** Standard in Vorbereitung (Ecke, Freistoß mit Mauer, Elfmeter) */
-  setPiece?: { kind: 'corner' | 'free_kick' | 'penalty'; side: 'home' | 'away'; wall: string[] } | null;
+  setPiece?: { kind: 'corner' | 'free_kick' | 'penalty'; side: 'home' | 'away'; wall: string[]; /** vorgesehener Schütze */ taker?: string } | null;
   /** Laufender Ballflug (3D-Darstellung): Abspiel- und Ankunftstick, Start/Ziel in Platzkoordinaten */
   flight?: FlightInfo | null;
   /** Ballkontakte der letzten Ticks [tick, Spieler-ID, Art] – Client entfernt Doppelte */

@@ -1,5 +1,6 @@
 /**
- * 3D-Prüfstand (nur Dev-Server): ?view=types (50 Typen), ?view=wing (Flügelangriff), ?view=match (Live-Match).
+ * 3D-Prüfstand (nur Dev-Server): ?view=types (50 Typen), ?view=wing (Flügelangriff), ?view=match (Live-Match),
+ * ?view=stadium (Stadioneditor-Modell). Stadion für match/stadium: &d=<Design-JSON>&cap=<Plätze>&att=<Zuschauer>
  */
 import * as THREE from 'three';
 import { loadAssets } from '../src/match3d/assets';
@@ -11,9 +12,15 @@ import { createRoot } from 'react-dom/client';
 import { MatchView3D, type View3DHandle } from '../src/match3d/MatchView3D';
 import { localMatch } from './localMatch';
 import { WING_TEAMS, wingAttackSource } from './wingAttack';
+import { Stadium3D } from '../src/match3d/Stadium3D';
+import type { StadiumDesign } from '../src/lib/matchClient';
 
 const q = new URLSearchParams(location.search);
 const view = q.get('view') ?? 'types';
+const designParam = (): StadiumDesign | null => { const d = q.get('d'); return d ? JSON.parse(d) as StadiumDesign : null; };
+const stadiumParam = () => q.get('d') || q.get('cap') ? {
+  name: 'Prüfstadion', capacity: Number(q.get('cap') ?? 25000), attendance: q.get('att') ? Number(q.get('att')) : null, design: designParam() ?? {},
+} : null;
 (window as unknown as Record<string, unknown>).__m3d = { ready: false };
 
 /**
@@ -171,6 +178,8 @@ function matchView() {
   };
   (window as unknown as Record<string, unknown>).__m3d = { ready: true, handle, engine: lm.engine, source: lm.source, lm, rec: rec ? recApi : null };
   const W = Number(q.get('w') ?? 1280), H = Number(q.get('h') ?? 720);
+  // einmal erzeugen: ein neues Objekt je Render würde die 3D-Ansicht neu aufbauen
+  const stadium = stadiumParam();
   function App() {
     const [, force] = useState(0);
     useEffect(() => { const t = setInterval(() => force((x) => x + 1), 500); return () => clearInterval(t); }, []);
@@ -178,7 +187,7 @@ function matchView() {
     const st = handle.current?.stats;
     return createElement('div', { style: { position: 'relative', width: W, height: H } },
       createElement(MatchView3D, { source: lm.source, teams: lm.teams, homeColor: lm.teams.home.color, awayColor: lm.teams.away.color, handle,
-        slow: Number(q.get('slow') ?? 1), camera: (q.get('cam') ?? 'tv') as 'tv', events: () => lm.events }),
+        slow: Number(q.get('slow') ?? 1), camera: (q.get('cam') ?? 'tv') as 'tv', events: () => lm.events, stadium }),
       q.get('hud') === '0' ? null : createElement('div', { 'data-testid': 'hud', style: { position: 'absolute', left: 8, top: 8, color: '#fff', font: '12px monospace', background: 'rgba(0,0,0,.45)', padding: '2px 6px' } },
         st ? `tick ${st.tick.toFixed(1)} · ${st.fps} fps · ${st.players} Spieler · ${st.drawCalls} Draws · ${Math.round(st.triangles / 1000)}k Dreiecke · ${st.tps} Ticks/s` : '…'));
   }
@@ -206,6 +215,28 @@ function wingView() {
   createRoot(document.getElementById('root')!).render(createElement(App));
 }
 
+/**
+ * Stadioneditor-Modell (gleicher Bau wie im Spiel): ?view=stadium&d=<Design-JSON>&cap=25000&fill=0.8&w=1280&h=720
+ * __m3d.stadium: Layout (Sitze, Reihen), __m3d.camera/render: Kamera für Ansichten
+ */
+function stadiumView() {
+  const W = Number(q.get('w') ?? 1280), H = Number(q.get('h') ?? 720);
+  const api: Record<string, unknown> = { ready: false };
+  (window as unknown as Record<string, unknown>).__m3d = api;
+  const design = designParam() ?? {};
+  function App() {
+    return createElement(Stadium3D, {
+      design, capacity: Number(q.get('cap') ?? 25000), fill: Number(q.get('fill') ?? 0.8), homeColor: q.get('home') ?? '#c8102e', awayColor: q.get('away') ?? '#1d4ed8',
+      className: 'stadium3d', onStadium: (st, a) => { api.stadium = st; api.layout = st.layout; api.camera = a.camera; api.render = a.render; api.ready = true; },
+    });
+  }
+  const root = document.getElementById('root')!;
+  root.style.width = `${W}px`; root.style.height = `${H}px`;
+  const box = document.createElement('div'); box.style.width = `${W}px`; box.style.height = `${H}px`; root.appendChild(box);
+  createRoot(box).render(createElement('div', { style: { width: W, height: H } }, createElement(App)));
+}
+
+if (view === 'stadium') stadiumView();
 if (view === 'types') void types();
 if (view === 'wing') wingView();
 if (view === 'match') matchView();

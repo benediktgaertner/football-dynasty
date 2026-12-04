@@ -37,7 +37,19 @@ export interface StageClip {
   /** Ausblenden ab Clipzeit (s), Standard: Ausstieg des Clips; Gewicht 0…1 (Standard 1) */
   exitT?: number; weight?: number;
 }
-export interface CornerShot { flag: V2; spot: V2; from: number; kick: number | null }
+export interface CornerShot {
+  flag: V2; spot: V2; from: number;
+  /** Ball liegt (sichtbar) an der Fahne: ab hier Regiekamera */
+  live: number | null;
+  /** Schuss (Abflug) und Landung des Eckballs */
+  kick: number | null; land: number | null;
+  /** vorgesehener Schütze (Server ab Schützen-Angabe), sonst erst beim Schuss bekannt */
+  taker: string | null;
+  /** Schuss-Tick, für den die Bahn des Schützen geplant ist */
+  planned: number | null;
+}
+/** Engine: Ecke wird 3,5 s nach dem Aus ausgeführt (Schätzung, bis der Flug bekannt ist) */
+const CORNER_DELAY = 35;
 
 const BLEND = 8; // Ticks Rückkehr zur Serverposition
 
@@ -79,16 +91,27 @@ export class Staging {
       else if (e.type === 'foul' && e.playerId && e.otherId) { this.seen.add(key); this.foul(e, events, schedule); }
       else if (e.type === 'corner') { this.seen.add(key); this.addCorner(e); }
     }
-    // Eckstoß: Flug von der Eckfahne nachtragen, sobald er bekannt ist
-    for (const c of this.corners) {
-      if (c.kick !== null || T > c.from + 80) continue;
-      for (const f of this.tl.flights.values()) {
-        if (f.t0 > c.from && f.t0 < c.from + 80 && Math.hypot(f.from[0] - c.flag[0], f.from[1] - c.flag[1]) < 4) { c.kick = f.t0; break; }
-      }
-    }
     if (this.seen.size > 400) this.seen = new Set([...this.seen].slice(-200));
     for (const [id, p] of this.paths) if (p.end < T - 5) this.paths.delete(id);
-    this.corners = this.corners.filter((c) => T < c.from + 120);
+    this.corners = this.corners.filter((c) => T < c.from + 140);
+  }
+
+  /** Eckstoß: erster Flug von der Eckfahne (auch kurz ausgeführt) nachtragen, sobald er bekannt ist (vor der Abspielplanung) */
+  cornerKicks(T: number): void {
+    for (const c of this.corners) {
+      if (c.kick !== null || T > c.from + 80) continue;
+      let best: { t0: number; t1: number; by?: string | null } | null = null;
+      for (const f of this.tl.flights.values()) {
+        if (f.t0 > c.from && f.t0 < c.from + 80 && Math.hypot(f.from[0] - c.flag[0], f.from[1] - c.flag[1]) < 4 && (!best || f.t0 < best.t0)) best = f;
+      }
+      if (best) {
+        c.kick = best.t0; c.land = best.t1;
+        const by = best.by ?? c.taker;
+        if (by !== c.taker) { if (c.taker) this.paths.delete(c.taker); c.taker = by; c.planned = null; }
+        // Bahn nur neu planen, wenn der Schuss anders liegt als geschätzt (oder noch keine Bahn besteht)
+        if (c.live !== null && c.planned !== c.kick) this.takerPath(c, T);
+      }
+    }
   }
 
   /** inszenierte Position (Platzkoordinaten) – false, wenn der Spieler der Serverposition folgt */
@@ -119,18 +142,93 @@ export class Staging {
     const b = this.tl.ball(e.tick + 1, [0, 0, 0]);
     const flag: V2 = [b[0] < PL / 2 ? 0 : PL, b[1] < PW / 2 ? 0 : PW];
     const spot: V2 = [flag[0] === 0 ? 11 : PL - 11, PW / 2];
-    this.corners.push({ flag, spot, from: e.tick, kick: null });
+    const sp = this.tl.frameAt(e.tick + 1)?.s.setPiece;
+    this.corners.push({ flag, spot, from: e.tick, live: null, kick: null, land: null, taker: sp?.kind === 'corner' && sp.taker ? sp.taker : null, planned: null });
+  }
+
+  /**
+   * Ecke „scharf“ schalten, sobald der gezeigte Ball an der Fahne liegt (nach dem Ausball, meist mit Abblende)
+   * – erst dann Schnitt auf die Eckfahnen-Kamera. Liefert true im Bild des Schnitts.
+   */
+  cornerLive(T: number, ball: readonly number[]): boolean {
+    for (const c of this.corners) {
+      if (c.live !== null || T < c.from || (c.kick !== null && T > c.kick)) continue;
+      const at = this.tl.ball(T, [0, 0, 0]);
+      const placed = Math.hypot(at[0] - c.flag[0], at[1] - c.flag[1]) < 3;
+      if (!placed) continue;
+      if (Math.hypot(ball[0]! - at[0], ball[1]! - at[1]) > 1.5 && T < c.from + 22) continue;
+      c.live = T;
+      this.takerPath(c, T);
+      return true;
+    }
+    return false;
+  }
+
+  /**
+   * Schütze: steht beim Schnitt schon nahe der Fahne (die Engine holt ihn erst beim Schuss dorthin),
+   * legt den Ball zurecht, geht ein paar Schritte zurück und läuft an – Fußkontakt im Schuss-Tick.
+   */
+  private takerPath(c: CornerShot, T: number): void {
+    const id = c.taker;
+    if (!id || c.live === null) return;
+    const K = c.kick ?? c.from + CORNER_DELAY;
+    if (K <= T + 1) return;
+    const ball = this.tl.ball(c.live, [0, 0, 0]);
+    const bp: V2 = [ball[0], ball[1]];
+    // Schussrichtung (Strafraum bzw. Ziel des Flugs) und Anlaufpunkt schräg dahinter, außerhalb des Feldes
+    let tx = c.spot[0], ty = c.spot[1];
+    for (const f of this.tl.flights.values()) if (f.t0 === c.kick) { tx = f.to[0]; ty = f.to[1]; }
+    const dl = Math.hypot(tx - bp[0], ty - bp[1]) || 1;
+    const kx = (tx - bp[0]) / dl, ky = (ty - bp[1]) / dl;
+    const inX = c.spot[0] - c.flag[0], inY = c.spot[1] - c.flag[1], il = Math.hypot(inX, inY) || 1;
+    const ang = 0.6;
+    const cand = [ang, -ang].map((a): V2 => {
+      const cs = Math.cos(a), sn = Math.sin(a);
+      const rx = -kx * cs + ky * sn, ry = -kx * sn - ky * cs;
+      return [bp[0] + rx * 2.7, bp[1] + ry * 2.7];
+    });
+    // die Seite, die von der Eckkamera (hinter der Fahne, Diagonale nach außen) weiter weg liegt: Schütze bleibt im Bild
+    const away = (p: V2) => (p[0] - bp[0]) * inX + (p[1] - bp[1]) * inY;
+    const R = away(cand[0]!) >= away(cand[1]!) ? cand[0]! : cand[1]!;
+    const atBall: V2 = [bp[0] + (inX / il) * 0.9, bp[1] + (inY / il) * 0.9];
+    const runV: V2 = [kx * 4.5, ky * 4.5];
+    const cur = this.paths.get(id);
+    const keys: Key[] = [];
+    if (cur && T >= cur.keys[0]!.t && T <= cur.end) {
+      // laufende Bahn: ab jetzt neu planen (Schusszeit hat sich geändert)
+      const p: V2 = [0, 0], p0: V2 = [0, 0], p1: V2 = [0, 0];
+      this.pos(id, T, null, p); this.pos(id, T - 1, null, p0); this.pos(id, T + 1, null, p1);
+      keys.push({ t: T, p, v: [(p1[0] - p0[0]) / (2 * TICK_S), (p1[1] - p0[1]) / (2 * TICK_S)] });
+      if (K - 7 > T + 3) keys.push({ t: K - 7, p: R, v: [0, 0] });
+    } else {
+      const avail = K - T;
+      if (avail >= 22) {
+        // kommt ins Bild, legt den Ball zurecht, geht zurück
+        const A: V2 = [bp[0] + (inX / il) * 5, bp[1] + (inY / il) * 5];
+        const tPlace = T + 8, tBack = Math.min(K - 9, Math.max(tPlace + 6, K - 16));
+        keys.push({ t: T, p: A, v: [(-inX / il) * 1.2, (-inY / il) * 1.2] }, { t: tPlace, p: atBall, v: [0, 0] });
+        if (tBack - 3 > tPlace) keys.push({ t: tBack - 3, p: atBall, v: [0, 0] });
+        keys.push({ t: tBack + 3, p: R, v: [0, 0] });
+      } else if (avail >= 12) {
+        keys.push({ t: T, p: atBall, v: [0, 0] }, { t: T + 3, p: atBall, v: [0, 0] }, { t: K - 7, p: R, v: [0, 0] });
+      } else keys.push({ t: T, p: R, v: [0, 0] });
+      if (keys[keys.length - 1]!.t < K - 7) keys.push({ t: K - 7, p: R, v: [0, 0] });
+    }
+    // Anlauf: Kontakt am Ball (Server stellt den Schützen beim Schuss genau dorthin)
+    keys.push({ t: K, p: bp, v: runV });
+    this.paths.set(id, { keys, release: K, end: K + BLEND, scene: null });
+    c.planned = K;
   }
 
   /** Regiekamera Eckstoß: Gewicht 0…1 (Eckfahnen-Kamera ⇄ Fernsehkamera), follow 0…1 (Blick folgt dem Ball) */
   cornerShot(T: number): { shot: CornerShot; w: number; follow: number } | null {
     for (const c of this.corners) {
-      if (T < c.from) continue;
-      const end = c.kick !== null ? c.kick + 4 : c.from + 60;
+      if (c.live === null || T < c.live) continue;
+      // bis zur Landung des Eckballs (kurz ausgeführt: kurz nach dem Pass), dann 1,6 s Rückfahrt in die Fernsehkamera
+      const end = c.kick !== null ? Math.max(c.kick + 4, Math.min(c.land ?? c.kick, c.kick + 24)) : c.from + 60;
       if (T > end + 16) continue;
-      // nach dem Schuss: 1,6 s Rückfahrt in die Fernsehkamera, Blick folgt dem Ball
       const w = T <= end ? 1 : 1 - smooth((T - end) / 16);
-      const follow = c.kick !== null ? smooth((T - c.kick) / 6) : 0;
+      const follow = c.kick !== null ? smooth((T - c.kick) / 5) : 0;
       return { shot: c, w, follow };
     }
     return null;

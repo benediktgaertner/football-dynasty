@@ -95,8 +95,7 @@ export function MatchView3D({ source, teams, homeColor, awayColor, stadium, slow
     const scene = new THREE.Scene();
     const cam = new THREE.PerspectiveCamera(24, 16 / 9, 0.5, 600);
     const stad = buildStadium(scene, {
-      homeColor, awayColor, stand: stadium?.design?.stand, seat: stadium?.design?.seat, accent: stadium?.design?.accent,
-      roof: stadium?.design?.roof, weather: stadium?.weather ?? 'cloudy',
+      homeColor, awayColor, design: stadium?.design ?? null, capacity: stadium?.capacity ?? null, weather: stadium?.weather ?? 'cloudy',
       fill: stadium?.attendance && stadium.capacity ? stadium.attendance / stadium.capacity : 0.85,
     });
     const tl = new Timeline(source);
@@ -146,7 +145,7 @@ export function MatchView3D({ source, teams, homeColor, awayColor, stadium, slow
 
     // TV-Kamera: Haupttribüne (Seite y = 68), erhöht, schwenkt mit dem Spielgeschehen
     const camState = { x: 0, z: 0, zoom: 1 };
-    const camPos = new THREE.Vector3(), camLook = new THREE.Vector3(), cPos = new THREE.Vector3(), cLook = new THREE.Vector3();
+    const camPos = new THREE.Vector3(), camLook = new THREE.Vector3(), cPos = new THREE.Vector3(), cLook = new THREE.Vector3(), cornerBall = new THREE.Vector3();
     const updateCamera = (bx: number, by: number, dt: number, T = -1) => {
       const mode = live.current.camera;
       if (h.closeUp || mode === 'close') {
@@ -187,12 +186,13 @@ export function MatchView3D({ source, teams, homeColor, awayColor, stadium, slow
         if (cs && cs.w > 0) {
           const { flag, spot } = cs.shot;
           const ox = flag[0] - spot[0], oy = flag[1] - spot[1], ol = Math.hypot(ox, oy) || 1;
-          cPos.set(flag[0] + (ox / ol) * 8 - PL / 2, 7, flag[1] + (oy / ol) * 8 - PW / 2);
-          cLook.set(flag[0] + (spot[0] - flag[0]) * 0.42 - PL / 2, 0.4, flag[1] + (spot[1] - flag[1]) * 0.42 - PW / 2);
-          if (cs.follow > 0) cLook.lerp(new THREE.Vector3(bx - PL / 2, 0.5, by - PW / 2), cs.follow);
+          // hinter der Fahne (≤ 8,5 m, Abstand zur Tribüne), Fahne/Ball/Schütze im unteren Bilddrittel, Strafraum oben
+          cPos.set(flag[0] + (ox / ol) * 8.5 - PL / 2, 5.2 + cs.follow * 1.5, flag[1] + (oy / ol) * 8.5 - PW / 2);
+          cLook.set(flag[0] + (spot[0] - flag[0]) * 0.25 - PL / 2, 0.8, flag[1] + (spot[1] - flag[1]) * 0.25 - PW / 2);
+          if (cs.follow > 0) cLook.lerp(cornerBall.set(bx - PL / 2, 0.8, by - PW / 2), cs.follow * 0.85);
           const w = cs.w * cs.w * (3 - 2 * cs.w);
           camPos.lerp(cPos, w); camLook.lerp(cLook, w);
-          fov += (40 - fov) * w;
+          fov += (46 - fov) * w;
         }
         cam.position.copy(camPos);
         cam.fov = fov;
@@ -228,8 +228,11 @@ export function MatchView3D({ source, teams, homeColor, awayColor, stadium, slow
         // Schnitt (Neuaufstellung, Ball versetzt): kurze Abblende wie in der TV-Regie
         const sc = tl.frameAt(T)?.scene ?? 0;
         // kleine Szenenwechsel (z. B. Freistoß am Tatort) ohne Abblende
-        const cut = sc !== lastScene && lastScene >= 0 && tl.sceneJump(T, (id) => director!.staging.staged(id, T)) > 2.5;
-        if (cut || ball.jumped) {
+        // Ball nicht mitzählen: ein sichtbarer Ballsprung meldet ball.jumped (nach dem Ausball fliegt er noch weiter)
+        const cut = sc !== lastScene && lastScene >= 0 && tl.sceneJump(T, (id) => director!.staging.staged(id, T), false) > 2.5;
+        // Ecke: Schnitt auf die Eckfahnen-Kamera, sobald der Ball an der Fahne liegt
+        const cornerCut = director.staging.cornerLive(T, bs.p);
+        if (cut || ball.jumped || cornerCut) {
           if (now > fadeUntil) { if (cut) stats.cuts++; else stats.ballCuts++; }
           fadeUntil = now + 380;
         }
@@ -251,6 +254,7 @@ export function MatchView3D({ source, teams, homeColor, awayColor, stadium, slow
         }
         live.current.onFrame?.(T);
       } else updateCamera(PL / 2, PW / 2, dt);
+      stad.cull(cam);
       h.probe.cam[0] = cam.position.x + PL / 2; h.probe.cam[1] = cam.position.z + PW / 2; h.probe.cam[2] = cam.position.y;
       renderer.render(scene, cam);
       fpsN++; fpsAcc += dt;

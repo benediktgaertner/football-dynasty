@@ -91,12 +91,12 @@ export class Timeline {
    * Größter Sprung (m) beim Szenenwechsel bis T (Spieler außer `skip`, Ball) – 0 ohne Wechsel.
    * Kleine Wechsel (alle laufen sichtbar weiter) brauchen keine Abblende.
    */
-  sceneJump(T: number, skip: (id: string) => boolean): number {
+  sceneJump(T: number, skip: (id: string) => boolean, withBall = true): number {
     const i = this.index(T);
     if (i <= 0) return 0;
     const a = this.frames[i - 1]!, b = this.frames[i]!;
     if (a.scene === b.scene) return 0;
-    let m = Math.hypot(a.s.ball[0] - b.s.ball[0], a.s.ball[1] - b.s.ball[1]);
+    let m = withBall ? Math.hypot(a.s.ball[0] - b.s.ball[0], a.s.ball[1] - b.s.ball[1]) : 0;
     for (const p of b.s.players) {
       if (skip(p[0])) continue;
       const q = find(a.s, p[0]);

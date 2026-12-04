@@ -10,7 +10,7 @@ export interface Snapshot {
   /** Art des fliegenden Balls (flach, hoch, Steilpass, Flanke, Schuss, Standard) */
   ballKind?: 'ground' | 'lofted' | 'through' | 'cross' | 'shot' | 'set_piece' | null;
   /** Standard in Vorbereitung (Ecke, Freistoß mit Mauer, Elfmeter) */
-  setPiece?: { kind: 'corner' | 'free_kick' | 'penalty'; side: Side; wall: string[] } | null;
+  setPiece?: { kind: 'corner' | 'free_kick' | 'penalty'; side: Side; wall: string[]; /** vorgesehener Schütze (neuere Server) */ taker?: string } | null;
   /** Laufender Ballflug (Abspiel-/Ankunftstick, Start/Ziel in Platzmetern) – für die 3D-Darstellung */
   flight?: FlightInfo | null;
   /** Ballkontakte der letzten Ticks [tick, Spieler-ID, Art] */
@@ -106,7 +106,15 @@ export interface AudioRef { id: string; name: string; source: 'upload'; path: st
 export interface FanClub { id: string; name: string; short: string; control: 'human' | 'ai'; colors: [string | null, string | null] }
 export interface FanView { flags: FlagDesign[]; ultras: UltraGroup[]; choreo: ChoreoDesign | null; audio: { anthem: AudioRef | null; signature: AudioRef | null; chants: AudioRef[] }; walkout: boolean;
   home_club?: FanClub; away?: FanClub & { flags: FlagDesign[]; ultra: UltraGroup | null; chants?: Array<AudioRef & { signature?: boolean }> } }
-export interface StadiumDesign { style?: 'classic' | 'modern' | 'arena' | 'traditional'; stand?: string; seat?: string; accent?: string; club_colors?: boolean; roof?: boolean }
+export interface StadiumDesign {
+  style?: 'classic' | 'modern' | 'arena' | 'traditional'; stand?: string; seat?: string; accent?: string; club_colors?: boolean; roof?: boolean;
+  /** Rasenfarbe, Mähmuster, Linienfarbe, Netz (eine Farbe oder zweifarbig gestreift) */
+  grass?: string; mow?: 'length' | 'cross' | 'check'; lines?: string; net?: string; net2?: string;
+  /** Form: Arena (rund), geschlossenes Rechteck, Einzeltribünen mit offenen Ecken */
+  shape?: 'bowl' | 'box' | 'open';
+  /** je Seite: vorhanden, relative Höhe 1–5, Ränge (0 = automatisch nach Größe) */
+  sides?: Partial<Record<'main' | 'back' | 'home' | 'away', { on?: boolean; h?: number; tiers?: number }>>;
+}
 
 /** Höchstzahl automatischer Wiederverbindungsversuche (≈ 1 Minute), danach Schaltfläche „Neu verbinden“ */
 export const MAX_RECONNECTS = 15;

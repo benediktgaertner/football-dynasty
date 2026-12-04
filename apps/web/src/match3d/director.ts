@@ -106,6 +106,7 @@ export class Director {
   private events: readonly MatchEvent[] = [];
   private readonly stageTmp: [number, number] = [0, 0];
   private readonly stageTmp2: [number, number] = [0, 0];
+  private readonly stageTmp3: [number, number] = [0, 0];
   /** Prüfstand: Messsonde einschalten (null = aus, keine Kosten) */
   probe: GaitProbe | null = null;
   private probeState = new Map<string, { sprint: boolean; since: number; feet: [number, number, number, number, number, number] | null; minH: number }>();
@@ -189,7 +190,10 @@ export class Director {
   // ───────────────────────── Planung ─────────────────────────
 
   private predictPos(id: string, tick: number): [number, number] | null {
-    return this.tl.playerPos(id, tick, [0, 0]);
+    const p = this.tl.playerPos(id, tick, [0, 0]);
+    // inszenierte Bahn (z. B. Eckenschütze an der Fahne) statt Serverposition
+    if (this.staging.pos(id, tick, p, this.stageTmp3)) return [this.stageTmp3[0], this.stageTmp3[1]];
+    return p;
   }
 
   private schedule(c: PlayerCtl, key: string, clip: string, contactTick: number, yaw: number, kind: string, flightId: number | null): Scheduled | null {
@@ -310,6 +314,8 @@ export class Director {
   plan(T: number): void {
     this.lastPlanT = T;
     const horizon = T + LEAD_TICKS + 2;
+    // Eckstoß zuerst: das Abspiel des Schützen braucht dessen inszenierte Position
+    this.staging.cornerKicks(T);
     for (const t of this.tl.touchesIn(T - 2, horizon)) {
       const c = this.players.get(t.id);
       if (!c) continue;
@@ -533,7 +539,7 @@ export class Director {
       void ply; void pry;
       // Schrittfrequenz aus dem Abspieltempo: 2 Schritte je Zyklus
       const cyc = this.lastCycle.get(c.id);
-      if (cyc) { const f = cyc.rate * 2 / cyc.cyc; const dbg = (pr as GaitProbe & { dbg?: unknown[] }).dbg; if (dbg && f > 7 && dbg.length < 15) dbg.push({ id: c.id, ...cyc, s: c.speed, T }); pr.cadence[cls]![0] += f; pr.cadence[cls]![1] += c.speed / f; pr.cadence[cls]![2]++; }
+      if (cyc) { const f = cyc.rate * 2 / cyc.cyc; pr.cadence[cls]![0] += f; pr.cadence[cls]![1] += c.speed / f; pr.cadence[cls]![2]++; }
     }
     st.feet = [lx, ly, lz, rx, ry, rz];
     pr.frames++;

@@ -4,6 +4,8 @@
  * y = Breite (0–68); Welt: X = x − 52,5, Z = y − 34, Y nach oben (Kamera auf der Seite y = 68).
  */
 import * as THREE from 'three';
+import type { StadiumDesign } from '../lib/matchClient';
+import { resolveDesign, stadiumLayout, type ResolvedDesign, type StadiumLayout, type StandSection } from './stadiumLayout';
 
 export const PL = 105;
 export const PW = 68;
@@ -13,11 +15,9 @@ export const GOAL_H = 2.44;
 export interface StadiumOptions {
   homeColor: string;
   awayColor: string;
-  /** Tribünenfarbe / Sitzfarbe / Akzent (Stadiondesign) */
-  stand?: string;
-  seat?: string;
-  accent?: string;
-  roof?: boolean;
+  /** Vereinsdesign (Form, Seiten, Rasen, Linien, Netz, Farben) und Kapazität (bestimmt die Größe) */
+  design?: StadiumDesign | null;
+  capacity?: number | null;
   /** 0–1: Füllgrad der Ränge */
   fill?: number;
   weather?: string | null;
@@ -27,27 +27,36 @@ export function toWorld(x: number, y: number, h = 0, out = new THREE.Vector3()):
   return out.set(x - PL / 2, h, y - PW / 2);
 }
 
-function grassMaterial(weather: string | null | undefined): THREE.MeshStandardMaterial {
+const MOW_CODE = { cross: 0, length: 1, check: 2 } as const;
+
+function grassMaterial(weather: string | null | undefined, d: ResolvedDesign): THREE.MeshStandardMaterial {
   const dark = weather === 'rain' || weather === 'heavy_rain' ? 0.82 : 1;
   const mat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.92, metalness: 0 });
+  const g1 = new THREE.Color(d.grass), g2 = g1.clone().multiplyScalar(0.85);
   mat.onBeforeCompile = (sh) => {
     sh.uniforms.uDark = { value: dark };
+    sh.uniforms.uG1 = { value: g1 };
+    sh.uniforms.uG2 = { value: g2 };
+    sh.uniforms.uMow = { value: MOW_CODE[d.mow] };
     sh.vertexShader = sh.vertexShader.replace('#include <common>', '#include <common>\nvarying vec3 vWp;')
       .replace('#include <worldpos_vertex>', '#include <worldpos_vertex>\nvWp = (modelMatrix * vec4(transformed, 1.0)).xyz;');
     sh.fragmentShader = sh.fragmentShader.replace('#include <common>', `#include <common>
 varying vec3 vWp;
 uniform float uDark;
+uniform vec3 uG1;
+uniform vec3 uG2;
+uniform float uMow;
 float fdH(vec2 p){ return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
 float fdN(vec2 p){ vec2 i = floor(p), f = fract(p); f = f*f*(3.0-2.0*f);
   return mix(mix(fdH(i), fdH(i+vec2(1,0)), f.x), mix(fdH(i+vec2(0,1)), fdH(i+vec2(1,1)), f.x), f.y); }`)
       .replace('#include <color_fragment>', `#include <color_fragment>
 {
-  // Mähstreifen quer zur Spielrichtung (5,25 m), feines Rauschen, leichter Abrieb im Torraum
-  float stripe = mod(floor((vWp.x + 52.5) / 5.25), 2.0);
+  // Mähmuster: quer zur Spielrichtung (5,25 m), längs (12 Bahnen) oder Schachbrett; feines Rauschen, Abrieb im Torraum
+  float sx = mod(floor((vWp.x + 52.5) / 5.25), 2.0);
+  float sz = mod(floor((vWp.z + 34.0) / 5.6667), 2.0);
+  float stripe = uMow < 0.5 ? sx : uMow < 1.5 ? sz : mod(sx + sz, 2.0);
   float n = fdN(vWp.xz * 0.9) * 0.6 + fdN(vWp.xz * 4.0) * 0.4;
-  vec3 g1 = vec3(0.155, 0.36, 0.14);
-  vec3 g2 = vec3(0.13, 0.31, 0.12);
-  vec3 g = mix(g1, g2, stripe) * (0.9 + 0.2 * n);
+  vec3 g = mix(uG1, uG2, stripe) * (0.9 + 0.2 * n);
   float wear = smoothstep(9.0, 2.0, abs(abs(vWp.x) - 50.0)) * smoothstep(9.0, 3.0, abs(vWp.z)) * 0.35;
   g = mix(g, vec3(0.30, 0.27, 0.17), wear * fdN(vWp.xz * 2.0));
   bool outside = abs(vWp.x) > 52.5 || abs(vWp.z) > 34.0;
@@ -55,7 +64,7 @@ float fdN(vec2 p){ vec2 i = floor(p), f = fract(p); f = f*f*(3.0-2.0*f);
   diffuseColor.rgb = g * uDark;
 }`);
   };
-  mat.customProgramCacheKey = () => 'fd-grass-v1';
+  mat.customProgramCacheKey = () => 'fd-grass-v2';
   return mat;
 }
 
@@ -132,16 +141,22 @@ function mergeGeometries(gs: THREE.BufferGeometry[]): THREE.BufferGeometry {
   return out;
 }
 
-function netTexture(): THREE.CanvasTexture {
+/** Maschen je Kachel (Streifen: 4 Maschen ≈ 0,56 m je Farbe) */
+const NET_CELLS = 8;
+function netTexture(c1: string, c2: string | null): THREE.CanvasTexture {
   const c = document.createElement('canvas');
-  c.width = 64; c.height = 64;
+  c.width = 64 * NET_CELLS; c.height = 64;
   const g = c.getContext('2d')!;
-  g.clearRect(0, 0, 64, 64);
-  g.strokeStyle = 'rgba(255,255,255,0.95)';
+  g.clearRect(0, 0, c.width, 64);
   g.lineWidth = 3;
-  // Rautennetz (Sechseck-Optik genügt aus TV-Entfernung als Raute)
-  g.beginPath(); g.moveTo(0, 32); g.lineTo(32, 0); g.lineTo(64, 32); g.lineTo(32, 64); g.closePath(); g.stroke();
+  // Rautennetz (Sechseck-Optik genügt aus TV-Entfernung als Raute); zweifarbig: Streifen zu je 4 Maschen
+  for (let i = 0; i < NET_CELLS; i++) {
+    g.strokeStyle = c2 && i >= NET_CELLS / 2 ? c2 : c1;
+    const x = i * 64;
+    g.beginPath(); g.moveTo(x, 32); g.lineTo(x + 32, 0); g.lineTo(x + 64, 32); g.lineTo(x + 32, 64); g.closePath(); g.stroke();
+  }
   const t = new THREE.CanvasTexture(c);
+  t.colorSpace = THREE.SRGBColorSpace;
   t.wrapS = t.wrapT = THREE.RepeatWrapping;
   t.anisotropy = 4;
   return t;
@@ -161,7 +176,7 @@ function buildGoal(side: 0 | 1, net: THREE.Texture): THREE.Group {
   // Netz: 2 m tief oben, 2,2 m unten
   const depthTop = 1.6, depthBottom = 2.2;
   const mk = (repeatU: number, repeatV: number) => {
-    const t = net.clone(); t.needsUpdate = true; t.repeat.set(repeatU, repeatV);
+    const t = net.clone(); t.needsUpdate = true; t.repeat.set(repeatU / NET_CELLS, repeatV);
     return new THREE.MeshStandardMaterial({ map: t, transparent: true, alphaTest: 0.02, opacity: 0.85, side: THREE.DoubleSide, roughness: 0.9, color: 0xffffff, depthWrite: false });
   };
   const sq = 0.14; // Maschenweite
@@ -259,43 +274,151 @@ function adTexture(accent: string, home: string): THREE.CanvasTexture {
 export interface Stadium {
   group: THREE.Group;
   sun: THREE.DirectionalLight;
+  /** aufgelöstes Design und Tribünenbau (Zuschauer, Kamerafahrten, Editor) */
+  design: ResolvedDesign;
+  layout: StadiumLayout;
+  /**
+   * Haupttribüne (Kameraseite) ausblenden, solange die Kamera hinter ihrer Front und unter ihrem Dach steht
+   * (Fernsehkamera auf der Tribüne) – sie liegt dann ohnehin außerhalb des Bildes und darf nichts verdecken.
+   */
+  cull(cam: THREE.Camera | null): void;
   dispose(): void;
 }
 
-/** Baut Platz, Tore, Ränge, Banden und Licht in die Szene. */
+const W0 = (x: number, y: number, h: number, out: number[]) => { out.push(x - PL / 2, h, y - PW / 2); };
+
+/** Meter Tribünenlänge je Kachel der Zuschauertextur (85 Plätze à 0,5 m) */
+const CROWD_TILE_M = 42.5;
+/** Sitzreihen je Kachel der Zuschauertextur */
+const CROWD_TILE_ROWS = 32;
+
+/**
+ * Rang als Profil entlang der Tribünenfront: Brüstung, Sitzstufen (Zuschauertextur), Rückwand, Untersicht.
+ * Gruppe 0 = Beton, 1 = Sitzfläche.
+ */
+function sectionGeometry(s: StandSection): THREE.BufferGeometry {
+  const D = s.setback + s.rows * s.rowDepth;
+  const topH = s.base + s.rows * s.rise;
+  const bottom = s.tier === 0 ? 0 : s.base - 1.6;
+  // Profil (Versatz d hinter der Front, Höhe h), gegen den Uhrzeigersinn; Kante 1→2 = Sitzfläche
+  const prof: Array<[number, number]> = [[s.setback, bottom], [s.setback, s.base], [D, topH]];
+  if (s.backExtra > 0) prof.push([D, topH + s.backExtra], [D + 0.5, topH + s.backExtra]);
+  else prof.push([D + 0.5, topH]);
+  prof.push([D + 0.5, 0]);
+  const n = s.path.length;
+  const cd = prof.reduce((a, p) => a + p[0], 0) / prof.length, ch = prof.reduce((a, p) => a + p[1], 0) / prof.length;
+  const pos: number[] = [], uv: number[] = [];
+  const conc: number[] = [], seat: number[] = [];
+  const P = (i: number, d: number, h: number, out: number[]) => { const p = s.path[i]!, nn = s.normals[i]!; W0(p[0] + nn[0] * d, p[1] + nn[1] * d, h, out); };
+  const v3 = (a: number[], o: number) => new THREE.Vector3(a[o]!, a[o + 1]!, a[o + 2]!);
+  // Dreieck mit Außenseite weg vom Referenzpunkt
+  const tri = (a: number[], b: number[], c: number[], ua: number[], ub: number[], uc: number[], ref: THREE.Vector3, isSeat: boolean) => {
+    const A = v3(a, 0), B = v3(b, 0), C = v3(c, 0);
+    const nrm = new THREE.Vector3().subVectors(B, A).cross(new THREE.Vector3().subVectors(C, A));
+    const mid = A.clone().add(B).add(C).divideScalar(3);
+    const flip = nrm.dot(mid.sub(ref)) < 0;
+    const list = isSeat ? seat : conc;
+    const verts = flip ? [a, c, b] : [a, b, c], uvs = flip ? [ua, uc, ub] : [ua, ub, uc];
+    for (let k = 0; k < 3; k++) { list.push(...verts[k]!, ...uvs[k]!); }
+  };
+  // Lauflänge entlang des versetzten Linienzugs (für die Kachelung der Zuschauer)
+  const runLen = (d: number) => { const a = [0]; for (let i = 1; i < n; i++) { const p0 = s.path[i - 1]!, p1 = s.path[i]!, n0 = s.normals[i - 1]!, n1 = s.normals[i]!; a.push(a[i - 1]! + Math.hypot(p1[0] + n1[0] * d - p0[0] - n0[0] * d, p1[1] + n1[1] * d - p0[1] - n0[1] * d)); } return a; };
+  const uFront = runLen(s.setback), uBack = runLen(D);
+  const ref = (i: number) => { const r: number[] = []; P(i, cd, ch, r); return v3(r, 0); };
+  for (let i = 0; i < n - 1; i++) {
+    const rA = ref(i), rB = ref(i + 1), r = rA.clone().add(rB).multiplyScalar(0.5);
+    for (let j = 0; j < prof.length; j++) {
+      const [d0, h0] = prof[j]!, [d1, h1] = prof[(j + 1) % prof.length]!;
+      const a: number[] = [], b: number[] = [], c: number[] = [], e: number[] = [];
+      P(i, d0, h0, a); P(i + 1, d0, h0, b); P(i + 1, d1, h1, c); P(i, d1, h1, e);
+      const isSeat = j === 1;
+      if (isSeat) {
+        const v1 = s.rows / CROWD_TILE_ROWS;
+        const ua = [uFront[i]! / CROWD_TILE_M, 0], ub = [uFront[i + 1]! / CROWD_TILE_M, 0], uc = [uBack[i + 1]! / CROWD_TILE_M, v1], ue = [uBack[i]! / CROWD_TILE_M, v1];
+        // Sitzfläche: Außenseite nach oben
+        const up = r.clone().setY(-1000);
+        tri(a, b, c, ua, ub, uc, up, true); tri(a, c, e, ua, uc, ue, up, true);
+      } else {
+        const z = [0, 0];
+        tri(a, b, c, z, z, z, r, false); tri(a, c, e, z, z, z, r, false);
+      }
+    }
+  }
+  // Stirnseiten (Profil-Fächer), Außenseite entlang des Linienzugs nach außen
+  for (const i of [0, n - 1]) {
+    const o = i === 0 ? 1 : n - 2;
+    const inside = ref(o);
+    const pts = prof.map(([d, h]) => { const r: number[] = []; P(i, d, h, r); return r; });
+    const z = [0, 0];
+    for (let k = 1; k < pts.length - 1; k++) tri(pts[0]!, pts[k]!, pts[k + 1]!, z, z, z, inside, false);
+  }
+  const all = [...conc, ...seat];
+  for (let k = 0; k < all.length; k += 5) { pos.push(all[k]!, all[k + 1]!, all[k + 2]!); uv.push(all[k + 3]!, all[k + 4]!); }
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  g.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
+  g.computeVertexNormals();
+  g.addGroup(0, conc.length / 5, 0);
+  g.addGroup(conc.length / 5, seat.length / 5, 1);
+  return g;
+}
+
+/** Dach über dem obersten Rang (leicht zum Feld ansteigend) mit Stirnblende */
+function roofGeometry(s: StandSection): { roof: THREE.BufferGeometry; fascia: THREE.BufferGeometry } {
+  const D = s.setback + s.rows * s.rowDepth + 0.5;
+  const front = Math.max(-1, s.setback - (s.tiers > 1 ? 3 : 1.5));
+  const h = s.roofH!;
+  const roof: number[] = [], fascia: number[] = [];
+  const P = (i: number, d: number, hh: number, out: number[]) => { const p = s.path[i]!, nn = s.normals[i]!; W0(p[0] + nn[0] * d, p[1] + nn[1] * d, hh, out); };
+  for (let i = 0; i < s.path.length - 1; i++) {
+    const a: number[] = [], b: number[] = [], c: number[] = [], e: number[] = [];
+    P(i, D, h, a); P(i + 1, D, h, b); P(i + 1, front, h + 1, c); P(i, front, h + 1, e);
+    roof.push(...a, ...b, ...c, ...a, ...c, ...e);
+    const f0: number[] = [], f1: number[] = [], f2: number[] = [], f3: number[] = [];
+    P(i, front, h + 1, f0); P(i + 1, front, h + 1, f1); P(i + 1, front, h - 0.2, f2); P(i, front, h - 0.2, f3);
+    fascia.push(...f0, ...f1, ...f2, ...f0, ...f2, ...f3);
+  }
+  const mk = (a: number[]) => { const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(a, 3)); g.computeVertexNormals(); return g; };
+  return { roof: mk(roof), fascia: mk(fascia) };
+}
+
+/** Baut Platz, Tore, Ränge, Banden und Licht in die Szene (Editor und Spiel identisch). */
 export function buildStadium(scene: THREE.Scene, o: StadiumOptions): Stadium {
   const group = new THREE.Group();
   group.name = 'stadium';
-  const disposables: Array<{ dispose(): void }> = [];
-  const track = <T extends { dispose(): void }>(x: T) => { disposables.push(x); return x; };
+  const d = resolveDesign(o.design);
+  const layout = stadiumLayout(d, o.capacity ?? 25000);
+  const textures: THREE.Texture[] = [];
+  const tex = <T extends THREE.Texture>(t: T) => { textures.push(t); return t; };
 
   // Rasen mit Auslauf
-  const ground = new THREE.Mesh(track(new THREE.PlaneGeometry(PL + 16, PW + 14, 1, 1)), track(grassMaterial(o.weather)));
+  const ground = new THREE.Mesh(new THREE.PlaneGeometry(PL + 16, PW + 14, 1, 1), grassMaterial(o.weather, d));
   ground.rotation.x = -Math.PI / 2;
   ground.receiveShadow = true;
   group.add(ground);
-  const lines = new THREE.Mesh(track(lineGeometry()), track(new THREE.MeshStandardMaterial({ color: 0xf2f2ee, roughness: 0.8, polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -1 })));
+  const lines = new THREE.Mesh(lineGeometry(), new THREE.MeshStandardMaterial({ color: d.lines, roughness: 0.8, polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -1 }));
   lines.position.y = 0.004;
   lines.receiveShadow = true;
   group.add(lines);
   // Eckfahnen
-  const flagMat = track(new THREE.MeshStandardMaterial({ color: o.accent ?? '#f0c419', roughness: 0.6, side: THREE.DoubleSide }));
-  const poleMat = track(new THREE.MeshStandardMaterial({ color: 0xf0f0f0, roughness: 0.5 }));
+  const flagMat = new THREE.MeshStandardMaterial({ color: d.accent, roughness: 0.6, side: THREE.DoubleSide });
+  const poleMat = new THREE.MeshStandardMaterial({ color: 0xf0f0f0, roughness: 0.5 });
+  const poleGeo = new THREE.CylinderGeometry(0.035, 0.035, 1.5, 8), flagGeo = new THREE.PlaneGeometry(0.4, 0.3);
   for (const [x, y] of [[0, 0], [PL, 0], [0, PW], [PL, PW]] as const) {
-    const pole = new THREE.Mesh(track(new THREE.CylinderGeometry(0.02, 0.02, 1.5, 6)), poleMat);
+    const pole = new THREE.Mesh(poleGeo, poleMat);
     pole.position.copy(toWorld(x, y, 0.75)); pole.castShadow = true; group.add(pole);
-    const flag = new THREE.Mesh(track(new THREE.PlaneGeometry(0.4, 0.3)), flagMat);
+    const flag = new THREE.Mesh(flagGeo, flagMat);
     flag.position.copy(toWorld(x, y, 1.35)).add(new THREE.Vector3(0.2, 0, 0)); group.add(flag);
   }
-  // Tore
-  const net = track(netTexture());
+  // Tore (Netz einfarbig oder zweifarbig gestreift)
+  const net = tex(netTexture(d.net, d.net2));
   group.add(buildGoal(0, net), buildGoal(1, net));
 
   // Werbebanden (4 m hinter den Seitenlinien, 6 m hinter den Torlinien; Lücke hinter den Toren)
-  const adTex = track(adTexture(o.accent ?? '#c8102e', o.homeColor));
-  const adMat = track(new THREE.MeshStandardMaterial({ map: adTex, emissive: 0xffffff, emissiveMap: adTex, emissiveIntensity: 0.35, roughness: 0.6 }));
+  const adTex = tex(adTexture(d.accent, o.homeColor));
+  const adMat = new THREE.MeshStandardMaterial({ map: adTex, emissive: 0xffffff, emissiveMap: adTex, emissiveIntensity: 0.35, roughness: 0.6 });
   const boardGeo = (len: number) => {
-    const g = track(new THREE.BoxGeometry(len, 0.9, 0.12));
+    const g = new THREE.BoxGeometry(len, 0.9, 0.12);
     const uv = g.getAttribute('uv') as THREE.BufferAttribute;
     for (let i = 0; i < uv.count; i++) uv.setX(i, uv.getX(i) * len / 30);
     return g;
@@ -308,55 +431,48 @@ export function buildStadium(scene: THREE.Scene, o: StadiumOptions): Stadium {
   addBoard(PL + 6, 0, PW / 2 + 4, Math.PI);
   for (const s of [-1, 1]) { addBoard(PW / 2 - 6, s * (PL / 2 + 6), -(PW / 4 + 3), s * Math.PI / 2); addBoard(PW / 2 - 6, s * (PL / 2 + 6), PW / 4 + 3, s * Math.PI / 2); }
 
-  // Tribünen: geneigte Ränge mit Zuschauertextur, Rückwand und optionalem Dach
-  const standColor = new THREE.Color(o.stand ?? '#3b4148');
-  const seat = o.seat ?? '#5d6670';
+  // Tribünen nach Design und Kapazität (Form, Seiten, Höhe, Ränge)
   const fill = Math.max(0.15, Math.min(1, o.fill ?? 0.85));
-  const concrete = track(new THREE.MeshStandardMaterial({ color: standColor, roughness: 0.9 }));
-  const roofMat = track(new THREE.MeshStandardMaterial({ color: 0x2a2e33, roughness: 0.7, metalness: 0.2, side: THREE.DoubleSide }));
-  const stand = (len: number, dist: number, rot: number, colors: string[], seed: number, rows = 22, camSide = false) => {
-    const sg = new THREE.Group();
-    const depth = rows * 0.8, rise = rows * 0.42;
-    const tex = track(crowdTexture(colors, fill, seat, seed));
-    tex.repeat.set(len / 26, 1);
-    const crowdMat = track(new THREE.MeshStandardMaterial({ map: tex, roughness: 0.95 }));
-    const slope = new THREE.Mesh(track(new THREE.PlaneGeometry(len, Math.hypot(depth, rise))), crowdMat);
-    slope.rotation.x = -Math.PI / 2 + Math.atan2(rise, depth);
-    slope.position.set(0, 1.2 + rise / 2, -(dist + depth / 2));
-    slope.receiveShadow = true;
-    sg.add(slope);
-    // Unterbau und Rückwand
-    const front = new THREE.Mesh(track(new THREE.BoxGeometry(len, 1.2, 0.3)), concrete);
-    front.position.set(0, 0.6, -dist); sg.add(front);
-    // Kameraseite: niedrige Rückwand, kein Dach (Kamerapodest liegt dahinter)
-    const wallH = camSide ? rise + 1.2 : rise + 6;
-    const backWall = new THREE.Mesh(track(new THREE.BoxGeometry(len, wallH, 0.6)), concrete);
-    backWall.position.set(0, wallH / 2, -(dist + depth + 0.3)); sg.add(backWall);
-    for (const s of [-1, 1]) {
-      const sideG = new THREE.BufferGeometry();
-      const v = new Float32Array([0, 0, 0, 0, 1.2, 0, 0, 1.2 + rise, -depth, 0, 0, -depth]);
-      sideG.setAttribute('position', new THREE.BufferAttribute(v, 3)); sideG.setIndex([0, 1, 2, 0, 2, 3]); sideG.computeVertexNormals();
-      const sm = new THREE.Mesh(track(sideG), track(new THREE.MeshStandardMaterial({ color: standColor, roughness: 0.9, side: THREE.DoubleSide })));
-      sm.position.set(s * len / 2, 0, -dist); sg.add(sm);
+  const concrete = new THREE.MeshStandardMaterial({ color: d.stand, roughness: 0.9 });
+  // Dach lichtdurchlässig (Polycarbonat): Ränge bleiben von oben sichtbar
+  const roofMat = new THREE.MeshStandardMaterial({ color: 0xc4cad0, roughness: 0.55, metalness: 0.15, side: THREE.DoubleSide, transparent: true, opacity: 0.78, depthWrite: false });
+  const fasciaMat = new THREE.MeshStandardMaterial({ color: d.accent, roughness: 0.6, side: THREE.DoubleSide });
+  const homeCols = d.club_colors ? [o.homeColor, o.homeColor, '#ffffff'] : ['#2b2b2b', '#e8e8e8', '#5a6470'];
+  const mixed = d.club_colors ? [o.homeColor, o.awayColor, '#ffffff'] : ['#2b2b2b', '#e8e8e8', '#1d3557'];
+  const awayCols = [o.awayColor, o.homeColor, '#ffffff'];
+  const crowd = new Map<string, THREE.MeshStandardMaterial>();
+  const crowdMat = (key: string, cols: string[], seed: number) => {
+    let m = crowd.get(key);
+    if (!m) {
+      const t = tex(crowdTexture(cols, fill, d.seat, seed));
+      t.wrapT = THREE.RepeatWrapping;
+      m = new THREE.MeshStandardMaterial({ map: t, roughness: 0.95 });
+      crowd.set(key, m);
     }
-    if (o.roof !== false && !camSide) {
-      const roof = new THREE.Mesh(track(new THREE.PlaneGeometry(len + 2, depth + 6)), roofMat);
-      roof.rotation.x = -Math.PI / 2 - 0.08;
-      roof.position.set(0, rise + 7.5, -(dist + depth / 2 - 2));
-      sg.add(roof);
-    }
-    sg.rotation.y = rot;
-    group.add(sg);
+    return m;
   };
-  const homeCols = [o.homeColor, o.homeColor, '#ffffff'];
-  const mixed = [o.homeColor, o.awayColor, '#ffffff'];
-  // Gegengerade (im Bild), Haupttribüne (hinter der Kamera), Hintertortribünen (Heimkurve links, Gäste rechts gemischt)
-  stand(PL + 10, PW / 2 + 9, 0, mixed, 11, 26);
-  stand(PL + 10, PW / 2 + 9, Math.PI, mixed, 23, 14, true);
-  stand(PW + 4, PL / 2 + 10, -Math.PI / 2, homeCols, 37, 24);
-  stand(PW + 4, PL / 2 + 10, Math.PI / 2, [o.awayColor, o.homeColor, '#ffffff'], 41, 24);
+  const mainParts: THREE.Object3D[] = [];
+  let mainTop = 0;
+  for (const s of layout.sections) {
+    const side = s.side.startsWith('corner:') ? (s.side.includes('home') ? 'home' : 'away') : s.side;
+    const isMain = s.side === 'main' || s.side.startsWith('corner:main');
+    const mat = side === 'home' ? crowdMat('home', homeCols, 37) : side === 'away' ? crowdMat('away', awayCols, 41) : crowdMat(side, mixed, side === 'main' ? 23 : 11);
+    const mesh = new THREE.Mesh(sectionGeometry(s), [concrete, mat]);
+    mesh.name = `stand:${s.id}`;
+    mesh.receiveShadow = true;
+    group.add(mesh);
+    if (isMain) { mainParts.push(mesh); mainTop = Math.max(mainTop, s.base + s.rows * s.rise + s.backExtra); }
+    if (s.top && s.roofH !== null) {
+      const r = roofGeometry(s);
+      const rm = new THREE.Mesh(r.roof, roofMat), rf = new THREE.Mesh(r.fascia, fasciaMat);
+      group.add(rm, rf);
+      if (isMain) { mainParts.push(rm, rf); mainTop = Math.max(mainTop, s.roofH + 1); }
+    }
+  }
+  const mainFrontZ = PW / 2 + 9 - 0.5;
   // Umgebung unterhalb der Ränge
-  const apron = new THREE.Mesh(track(new THREE.PlaneGeometry(PL + 70, PW + 70)), track(new THREE.MeshStandardMaterial({ color: 0x3a4044, roughness: 1 })));
+  const ext = Math.max(70, layout.depth * 2 + 30);
+  const apron = new THREE.Mesh(new THREE.PlaneGeometry(PL + ext, PW + ext), new THREE.MeshStandardMaterial({ color: 0x3a4044, roughness: 1 }));
   apron.rotation.x = -Math.PI / 2; apron.position.y = -0.02; group.add(apron);
 
   // Licht: Himmel/Boden, Hauptlicht mit Schatten, leichtes Gegenlicht
@@ -376,13 +492,33 @@ export function buildStadium(scene: THREE.Scene, o: StadiumOptions): Stadium {
   group.add(fillLight);
   scene.add(group);
   scene.background = new THREE.Color(o.weather === 'fog' ? 0x8c949a : o.weather === 'sunny' ? 0x88b4e0 : 0x6f8396);
-  if (o.weather === 'fog') scene.fog = new THREE.Fog(0x8c949a, 40, 160);
+  scene.fog = o.weather === 'fog' ? new THREE.Fog(0x8c949a, 40, 160) : null;
 
   return {
-    group, sun,
+    group, sun, design: d, layout,
+    cull(cam) {
+      const p = cam?.position;
+      const hide = !!p && p.z > mainFrontZ && p.y < mainTop + 8 && Math.abs(p.x) < PL / 2 + 25;
+      for (const o of mainParts) o.visible = !hide;
+    },
     dispose() {
       scene.remove(group);
-      for (const d of disposables) d.dispose();
+      // alles Erzeugte freigeben (Editor baut bei jeder Änderung neu)
+      const seen = new Set<unknown>();
+      group.traverse((obj) => {
+        const m = obj as THREE.Mesh;
+        if (m.geometry && !seen.has(m.geometry)) { seen.add(m.geometry); m.geometry.dispose(); }
+        const mats = m.material ? (Array.isArray(m.material) ? m.material : [m.material]) : [];
+        for (const mat of mats) {
+          if (seen.has(mat)) continue;
+          seen.add(mat);
+          const mm = mat as THREE.MeshStandardMaterial;
+          if (mm.map && !seen.has(mm.map)) { seen.add(mm.map); mm.map.dispose(); }
+          mat.dispose();
+        }
+      });
+      for (const t of textures) t.dispose();
+      sun.shadow.map?.dispose();
     },
   };
 }

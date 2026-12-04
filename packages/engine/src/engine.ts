@@ -175,6 +175,8 @@ interface SetPieceSetup {
   v: number;
   targets: Map<LivePlayer, [number, number]>;
   wall: LivePlayer[];
+  /** vorgesehener Schütze (nur Darstellung) */
+  taker?: LivePlayer | null;
 }
 
 export interface CommandRecord { tick: number; side: Side; cmd: MatchCommand }
@@ -981,7 +983,7 @@ export class MatchEngine {
         targets.set(p, [L - 19.5 - (i % 3) * 1.4, clamp(GOAL_V + k * 2.4, 6, W - 6)]);
       });
       if (dgk) targets.set(dgk, [L - 0.3, GOAL_V]);
-      return { kind, side: att.side, u: L - 11, v: GOAL_V, targets, wall };
+      return { kind, side: att.side, u: L - 11, v: GOAL_V, targets, wall, taker };
     }
     const s = v < W / 2 ? -1 : 1; // Seite der Ausführung (−1 = obere Seitenlinie)
     let spots: Array<[number, number]>;
@@ -1039,7 +1041,7 @@ export class MatchEngine {
     }
     // Übrige: einer an der Strafraumgrenze, der Rest als Konterspieler
     free.forEach((p, i) => targets.set(p, i === 0 ? [L - 18, GOAL_V] : [L - 40 - i * 3, clamp(GOAL_V + (i % 2 ? 12 : -12), 5, W - 5)]));
-    return { kind, side: att.side, u: kind === 'corner' ? L - 0.5 : u, v: kind === 'corner' ? (v < W / 2 ? 0.5 : W - 0.5) : v, targets, wall };
+    return { kind, side: att.side, u: kind === 'corner' ? L - 0.5 : u, v: kind === 'corner' ? (v < W / 2 ? 0.5 : W - 0.5) : v, targets, wall, taker };
   }
 
   private goalKick(side: Side): void {
@@ -2128,7 +2130,7 @@ export class MatchEngine {
       red: [this.teams.home.stats.red, this.teams.away.stats.red],
       activeProfile: [this.teams.home.profile, this.teams.away.profile],
       ballKind: this.flight?.kind ?? null,
-      setPiece: this.deadBall && this.setPiece ? { kind: this.setPiece.kind, side: this.setPiece.side, wall: this.setPiece.wall.map((p) => p.input.id) } : null,
+      setPiece: this.deadBall && this.setPiece ? { kind: this.setPiece.kind, side: this.setPiece.side, wall: this.setPiece.wall.map((p) => p.input.id), ...(this.setPiece.taker ? { taker: this.setPiece.taker.input.id } : {}) } : null,
       flight: this.flight ? this.flightInfo : null,
       touches: this.touchLog.filter((t) => t[0] > this.tick - 6),
     };

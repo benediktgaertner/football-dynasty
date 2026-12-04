@@ -29,10 +29,12 @@ export const STADIUM_STYLES: ReadonlyArray<{ key: NonNullable<StadiumDesign['sty
   { key: 'traditional', label: 'Traditionell', hint: 'Große Haupttribüne, Stehränge' },
 ];
 
-export const DEFAULT_DESIGN: Required<StadiumDesign> = { style: 'modern', stand: '#3b3f46', seat: '#7d8590', accent: '#f2c14e', club_colors: true, roof: true };
+/** Grunddesign der 2D-Ansicht (Stil und Farben; Form/Seiten/Rasen nur in 3D) */
+export type BaseDesign = Required<Pick<StadiumDesign, 'style' | 'stand' | 'seat' | 'accent' | 'club_colors' | 'roof'>>;
+export const DEFAULT_DESIGN: BaseDesign = { style: 'modern', stand: '#3b3f46', seat: '#7d8590', accent: '#f2c14e', club_colors: true, roof: true };
 
-export function withDefaults(d: StadiumDesign | null | undefined): Required<StadiumDesign> {
-  return { ...DEFAULT_DESIGN, ...(d ?? {}) } as Required<StadiumDesign>;
+export function withDefaults(d: StadiumDesign | null | undefined): BaseDesign & StadiumDesign {
+  return { ...DEFAULT_DESIGN, ...(d ?? {}) } as BaseDesign & StadiumDesign;
 }
 
 /** Gezeichnete Ränge: bis 20.000 → 1, bis 40.000 → 2, bis 60.000 → 3, darüber 4 (Zusatzrang für Großarenen bis 80.000) */
