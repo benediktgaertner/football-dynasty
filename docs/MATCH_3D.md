@@ -4,9 +4,9 @@ Die Partie startet im Spielbild der Match-Seite in der **3D-TV-Ansicht**. „▦
 
 ## Ablauf und Dauer
 
-- **Spieldauer:** 0,1 s Bewegung je Tick, in Echtzeit abgespielt (10 Ticks/s). Die Partie dauert ≈ 6 min (2 × 3 min) plus 1,5 s stehende Aufstellung vor jedem Wiederanstoß nach Tor (Tor → Anpfiff ≈ 7,5 s) und 3 s Halbzeitpause, also 6–8 min.
-  - Gemessen über den normalen Match-Einstieg (Prüfstand mit echtem Match-Server, 1×): Anstoß → Abpfiff **367,6 s ≈ 6:08 min** (1. Halbzeit 182,9 s, 2. Halbzeit 181,7 s, Pause 3,0 s, 3 Tore mit je 1,5 s stehender Aufstellung vor dem Wiederanstoß).
-  - Erlebte ≈ 3 min kamen vom **alten Match-Server auf Fly** (halbes Tempo von vorher). Nach dem Fly-Deploy dauert die Partie überall ≈ 6 min.
+- **Spieldauer:** 0,1 s Bewegung je Tick, abgespielt mit `MATCH_PLAYBACK_SPEED` 1,1 (`packages/shared/src/constants.ts`, 90,9 ms je Tick, 11 Ticks/s). Die Simulation dauert 327 s (2 × 2:44 min). Dazu kommen 3 s Halbzeitpause und je Tor 2 s stehende Aufstellung vor dem Wiederanstoß (Tor → Anpfiff ≈ 7,5 s). Eine Partie dauert damit 5:30–5:45 min.
+  - Gemessen in der 3D-Live-Ansicht (Prüfstand mit echtem Match-Server, 1×): Anstoß → Abpfiff **336,0 s ≈ 5:36 min** (1. Halbzeit 167,4 s, Pause 3,0 s, 2. Halbzeit 165,6 s, 3 Tore).
+  - Gezeigt laufen Spieler damit höchstens ≈ 34 km/h (8,6 m/s × 1,1). Engine-Physik, Spieluhr und Ergebnisse sind unverändert; nur die Wiedergabe ist 10 % schneller.
 - **Tempo (1× / 2× / 4×):**
   - Gegen die KI wirkt die Wahl des Managers sofort.
   - Bei zwei Managern wird es nur schneller, wenn beide zustimmen („Gegner möchte 4× – zustimmen“). Langsamer geht sofort.
@@ -21,7 +21,7 @@ Die Partie startet im Spielbild der Match-Seite in der **3D-TV-Ansicht**. „▦
 | Datei | Aufgabe |
 |---|---|
 | `MatchView3D.tsx` | Renderer, TV-Kamera, Bildschleife, Abblende bei Schnitten, Kennzahlen (fps, Draw Calls, Dreiecke, Schnitte) |
-| `timeline.ts` | Bildverlauf des Servers als tickgenaue Zeitfunktion; läuft `LEAD_TICKS = 8` Ticks hinter dem neuesten Bild (Vorlauf für Ausholbewegungen) und folgt dem Server-Tempo |
+| `timeline.ts` | Bildverlauf des Servers als tickgenaue Zeitfunktion; läuft `LEAD_TICKS = 8` Ticks hinter dem neuesten Bild (Vorlauf für Ausholbewegungen) und folgt dem Server-Tempo. Holt erst ab 4 fehlenden Ticks Vorlauf auf (`DRAIN_AFTER`) und regelt weich nach: gebündelt eintreffende Bilder erzeugen kein Stocken mehr |
 | `director.ts` | Bewegungsregie: Laufzyklen im Gleichtakt, Abspieltempo = echte Geschwindigkeit; Aktionen werden so geplant, dass der Kontakt-Frame des Clips genau auf den Kontakt-Tick des Servers fällt |
 | `ball.ts` | Ballmodell: Flugbahnen zwischen den Kontaktpunkten am Körper, Dribbling, Ball in den Händen, freie Bälle und Abpraller |
 | `clipInfo.ts` | Auswertung je Statur: Kontaktpunkt (Fuß/Kopf/Hände) im Modellraum, Laufphase, Wurzelweg (Hechtsprung, Grätsche) |
@@ -164,7 +164,11 @@ python3 scripts/blender/make_faces.py
 
 ## Tore, Netz, Ball
 
-- **Kein Anhalten vor Toren:** Der Torflug läuft durchgehend bis ins Netz. Bei 2×/4× wird nur der letzte Flug in Echtzeit gezeigt. Die kurze Ruhe (1,5 s) liegt erst nach Jubel und Rückweg: Die Mannschaften stehen aufgestellt, dann wird angepfiffen.
+- **Kein Anhalten vor Toren:** Der Torflug läuft durchgehend bis ins Netz. Bei 2×/4× wird nur der letzte Flug in Echtzeit gezeigt. Die kurze Ruhe (2 s) liegt erst nach Jubel und Rückweg: Die Mannschaften stehen aufgestellt, dann wird angepfiffen.
+- **Ursache des Torrucklers (Befund Dezember 2026):** Der ältere Match-Server auf Fly hielt beim Tor-Tick die Übertragung 1,5 s an (`GOAL_HOLD_MS`). Der Client zeigt aber 8 Ticks hinter dem neuesten Bild (`LEAD_TICKS`) und hielt diesen Vorlauf fest. Er blieb deshalb ≈ 1,3 s rund 11 m vor der Torlinie stehen, erst danach flog der Ball ins Netz.
+  - Der aktuelle Presenter hält nicht mehr am Tor an; der Client spielt bei einer Server-Pause den Vorlauf bis zum letzten Bild aus (`timeline.test.ts`).
+  - In Produktion wirkt das erst nach dem Fly-Deploy des Match-Servers.
+  - Zusätzlich gefunden: allgemeines Stocken (≈ 120 ms), weil die Uhr schon bei 2 fehlenden Ticks Vorlauf aufholte, während Bilder gebündelt ankommen. Behoben über `DRAIN_AFTER` 4 und weiche Regelung.
 - **Ausrichtung:** Tore und Netze stehen richtig: Öffnung zum Feld, Netz hinter der Linie.
 - **Ball:** weiß und mit Schatten am Boden, in der TV-Ansicht etwas größer dargestellt.
 
@@ -174,7 +178,7 @@ python3 scripts/blender/make_faces.py
   - Der Torschütze reagiert sofort und läuft jubelnd weg.
   - Die Mitspieler drehen sich zu ihm, laufen hin oder reißen die Arme hoch.
   - Spieler und Fans bleiben in Bewegung; die Fans der Torseite springen, die anderen werden still.
-  - Danach stellen sich alle zum Anstoß auf (Schnitt mit Abblende). Die Aufstellung steht 1,5 s, dann wird angepfiffen (Tor → Anpfiff ≈ 7,5 s, Jubelton 7–8 s).
+  - Danach stellen sich alle zum Anstoß auf (Schnitt mit Abblende). Die Aufstellung steht 2 s, dann wird angepfiffen (Tor → Anpfiff ≈ 7,5 s, Jubelton 7–8 s).
 - **Foul:**
   - Der Kontakt ist am Tatort zu sehen.
   - Ein leichtes Foul lässt das Opfer stolpern. Ein hartes Foul bringt es zu Fall; es bleibt liegen und steht wieder auf.
@@ -264,7 +268,9 @@ Bilder: `docs/match3d/wing_tv.jpg` (TV-Kamera), `wing_close.jpg` (Kontakte in Na
   - Tempo gegen die KI sofort.
   - Zwei Manager: schneller nur gemeinsam, langsamer sofort.
   - Gleichlauf beider Clients, Ansicht lokal.
-- **Server:** `presenter.test.ts` (Dauer, Tor → Wiederanstoß ≈ 7,5 s, kein Anhalten im Torflug, Haltezeit nur an der Neuaufstellung), `wsServer.test.ts` (Tempo-Abstimmung).
+- **Server:** `presenter.test.ts` (Dauer 327 s ± Haltezeiten, Halbzeit ≈ 164 s, Tor → Wiederanstoß ≈ 7,5 s, kein Anhalten im Torflug, Haltezeit nur an der Neuaufstellung), `wsServer.test.ts` (Tempo-Abstimmung).
+- **Client-Uhr:** `timeline.test.ts` (gebündelte Bilder mit 90 ms Schwankung ohne Stocken, gleichmäßige Schritte bei 60 fps, Server-Pause wird bis zum letzten Bild ausgespielt).
+- **Engine-Bewegung:** `packages/engine/test/movement.test.ts` (Beschleunigung, Abbremsen vor Wende, langsame Korrekturschritte, Höchsttempo, Freilaufen, Aufdrehen/Ablegen, Gegenpressing).
 
 ## Messwerte (Stand dieses Pakets)
 
@@ -272,7 +278,7 @@ Gemessen nur im Container mit Software-Rendering (Chromium + SwiftShader, keine 
 
 | Messung | Wert |
 |---|---|
-| Spieldauer Anstoß → Abpfiff (1×, normaler Match-Einstieg, echter Match-Server) | 367,6 s ≈ 6:08 min (3 Tore; 360 s Spiel + 3 s Pause + 1,5 s je Wiederanstoß nach Tor) |
+| Spieldauer Anstoß → Abpfiff (1×, 3D-Live-Ansicht, echter Match-Server) | 336,0 s ≈ 5:36 min (3 Tore; 327 s Spiel + 3 s Pause + 2 s je Wiederanstoß nach Tor) |
 | Tor → Wiederanstoß (Echtzeit, 1×) | 7–8 s (Presenter-Test), E2E Heim- und Auswärtstor im Bereich 6,4–9 s |
 | Bildrate TV-Ansicht, eigenes Stadion, 35 % Auslastung (1280 × 720) | Median 9 fps (8–10) |
 | Bildrate TV-Ansicht, ausverkauft (≈ 30.000, 20 Fahnen) | 1280 × 720: Median 8 fps (8–9) · 1024 × 768: Median 8 fps (7–8) |

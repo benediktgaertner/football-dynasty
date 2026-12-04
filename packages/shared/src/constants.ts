@@ -108,9 +108,14 @@ export const TRANSFER_WINDOWS = [
 export const MAX_SIGNINGS_PER_WINDOW = 5;
 export const MAX_SALES_PER_WINDOW = 5;
 
-/** F1: Echtzeitdauer einer Live-Partie. */
+/**
+ * F1: Echtzeitdauer einer Live-Partie: 3.600 Ticks à 0,1 s Bewegungszeit, abgespielt mit MATCH_PLAYBACK_SPEED
+ * (1,1 ⇒ 90,9 ms je Tick) = 327 s plus Halbzeitpause (3 s) und 1,5 s je Wiederanstoß nach Tor ⇒ ca. 5:30–5:40 min.
+ * Gezeigtes Höchsttempo der Spieler damit ≤ ca. 34 km/h (Engine ≤ 8,6 m/s), also weiterhin realistisch.
+ */
 export const MATCH_VIRTUAL_MINUTES = 90;
-export const MATCH_REAL_SECONDS = 360;
+export const MATCH_PLAYBACK_SPEED = 1.1;
+export const MATCH_REAL_SECONDS = 327;
 
 /** I6: Prämien 2. Bundesliga. */
 export const SECOND_TIER_MATCH_BONUS = { win: 0.5 * MILLION, draw: 0.25 * MILLION, loss: 0.1 * MILLION };

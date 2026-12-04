@@ -48,17 +48,19 @@ describe('Wiedergabe (komplette Partie, Bewegung in Echtzeit, schnelle Uhr)', ()
   const a = run('p1');
   const frames = a.msgs.filter((m) => m.t === 'frame') as Array<{ s: Snapshot; scene: number; at: number }>;
 
-  it('ganze Partie in ca. 6 Minuten (plus 1,5 s je Wiederanstoß nach Tor), ca. 3 min je Halbzeit, ohne Sprünge', () => {
+  it('ganze Partie in 5–6 Minuten (327 s + Halbzeit + 2 s je Wiederanstoß nach Tor), ca. 2:45 min je Halbzeit, ohne Sprünge', () => {
     const hold = (n: number) => (n * RESTART_HOLD_MS) / 1000;
     const restarts = a.p.released.filter((e) => e.type === 'kickoff' && e.side);
     expect(restarts.length).toBe(a.p.restartHolds);
-    expect(a.p.realMs / 1000 - hold(restarts.length)).toBeGreaterThan(358);
-    expect(a.p.realMs / 1000 - hold(restarts.length)).toBeLessThan(366);
+    expect(a.p.realMs / 1000 - hold(restarts.length)).toBeGreaterThan(326);
+    expect(a.p.realMs / 1000 - hold(restarts.length)).toBeLessThan(334);
+    expect(a.p.realMs / 1000).toBeGreaterThan(300);
+    expect(a.p.realMs / 1000).toBeLessThan(360);
     expect(a.msgs.some((m) => m.t === 'skip')).toBe(false);
     const half = frames.find((f) => f.s.tick >= TICKS_PER_HALF)!;
     const firstHalf = restarts.filter((e) => e.tick < TICKS_PER_HALF).length;
-    expect(half.at / 1000 - hold(firstHalf)).toBeGreaterThan(178);
-    expect(half.at / 1000 - hold(firstHalf)).toBeLessThan(182);
+    expect(half.at / 1000 - hold(firstHalf)).toBeGreaterThan(161.5);
+    expect(half.at / 1000 - hold(firstHalf)).toBeLessThan(165.5);
     // lückenlos: aufeinanderfolgende Bilder liegen 2 Ticks auseinander
     for (let i = 1; i < frames.length; i++) expect(frames[i]!.s.tick - frames[i - 1]!.s.tick).toBeLessThanOrEqual(2);
   });

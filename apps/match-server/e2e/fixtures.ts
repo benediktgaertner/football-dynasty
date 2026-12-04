@@ -75,8 +75,8 @@ export const CASES: Record<string, Case> = {
     design: { style: 'classic', shape: 'open', sides: { main: { h: 5, tiers: 2 }, back: { h: 1, tiers: 1 }, home: { h: 3 }, away: { on: false } } } },
   'walkout-full': { kind: 'league', homeHuman: true, awayHuman: false, anthem: false, choreo: 'show', fill: 1, style: 'arena' },
   // Seeds mit frühem Tor (gesucht mit e2e/findGoalSeed.ts): Heimtor nach ≈ 38 s, Auswärtstor nach ≈ 28 s (Echtzeit, 10 Ticks/s)
-  'goal-home-ai': { kind: 'league', homeHuman: true, awayHuman: false, anthem: false, seed: 'goal-seed-7' },
-  'goal-away-ai': { kind: 'league', homeHuman: true, awayHuman: false, anthem: false, seed: 'goal-seed-0' },
+  'goal-home-ai': { kind: 'league', homeHuman: true, awayHuman: false, anthem: false, seed: 'goal-seed-10' },
+  'goal-away-ai': { kind: 'league', homeHuman: true, awayHuman: false, anthem: false, seed: 'goal-seed-4' },
 };
 
 export function makeBackend(): Backend {

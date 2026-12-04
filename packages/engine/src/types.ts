@@ -1,15 +1,17 @@
 import type { AdvancedOptions, Position, TacticalProfileName, TeamInstructions } from '@fd/shared';
+import { MATCH_PLAYBACK_SPEED } from '@fd/shared';
 
 /** Spielfeld in Metern. Heimteam spielt Richtung +x, Gastteam Richtung −x. */
 export const PITCH_LENGTH = 105;
 export const PITCH_WIDTH = 68;
 /**
- * Zeitmodell (komplette Partie sehen, natürliches Bewegungstempo, ca. 3 min je Halbzeit):
+ * Zeitmodell (komplette Partie sehen, natürliches Bewegungstempo, ca. 2:45 min je Halbzeit):
  * 1. Bewegung: jeder Tick ist 0,1 s Bewegungszeit (TICK_SECONDS). Laufen, Pässe, Schüsse folgen
- *    echter Physik und werden mit PLAYBACK_SPEED = 1 abgespielt (100 ms Echtzeit je Tick).
+ *    echter Physik und werden mit PLAYBACK_SPEED = 1,1 abgespielt (90,9 ms Echtzeit je Tick; gezeigtes
+ *    Höchsttempo ≤ ca. 34 km/h, weil die Engine höchstens 8,6 m/s läuft).
  *    Der Server kann die Wiedergabe beschleunigen (Tempo 2×/4×, gegen Menschen nur mit Zustimmung beider).
  * 2. Spieluhr: läuft schneller als die Bewegung – CLOCK_SECONDS_PER_TICK = 1,5 s Spielzeit je Tick.
- *    3.600 Ticks = 90 Spielminuten = 360 s Echtzeit (180 s je Halbzeit). Fitness, Einsatzminuten
+ *    3.600 Ticks = 90 Spielminuten = 327 s Echtzeit (163,6 s je Halbzeit). Fitness, Einsatzminuten
  *    und alle minutenbasierten Regeln laufen über die Spieluhr.
  * 3. Wiedergabe: durchgehend, ohne Szenensprünge. Der Server ist autoritativ und rechnet im Gleichschritt.
  */
@@ -17,8 +19,8 @@ export const TICK_SECONDS = 0.1;
 export const CLOCK_SECONDS_PER_TICK = 1.5;
 export const TICKS_PER_HALF = 1800;
 export const TOTAL_TICKS = TICKS_PER_HALF * 2;
-export const PLAYBACK_SPEED = 1;
-export const MATCH_REAL_SECONDS = 360;
+export const PLAYBACK_SPEED = MATCH_PLAYBACK_SPEED;
+export const MATCH_REAL_SECONDS = Math.round((TOTAL_TICKS * TICK_SECONDS) / PLAYBACK_SPEED);
 /** Erlaubte Wiedergabe-Beschleunigungen (Server-Uhr, für alle Clients gleich) */
 export const MATCH_TEMPOS = [1, 2, 4] as const;
 /** Echtzeit je Tick während der Wiedergabe */

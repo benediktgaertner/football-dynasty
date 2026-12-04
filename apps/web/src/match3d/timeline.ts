@@ -12,6 +12,12 @@ export interface Touch { tick: number; id: string; kind: TouchKind }
 
 /** Vorlauf in Ticks: so weit liegt die Darstellung hinter dem neuesten Bild */
 export const LEAD_TICKS = 8;
+/**
+ * Erst wenn so viele Ticks fehlen, gilt der Server als pausiert (Halbzeit, Haltezeit vor dem Wiederanstoß, Verbindungs-
+ * stocken) und der Vorlauf wird abgebaut. Darunter ist es nur ungleichmäßiger Empfang (Bilder kommen gebündelt, z. B. bei
+ * langsamem Gerät): Abbauen und Wiederaufbauen des Vorlaufs ließe die Darstellung abwechselnd springen und stehen.
+ */
+const DRAIN_AFTER = 4;
 export const TICK_S = 0.1;
 
 export class Timeline {
@@ -231,14 +237,15 @@ export class RenderClock {
     const ext = Math.min(2, missing);
     // Server pausiert (Halbzeit, Verbindungsstocken): Vorlauf aufbrauchen und bis zum letzten Bild weiterspielen,
     // statt einige Ticks davor stehen zu bleiben (sonst friert z. B. ein Schuss kurz vor der Linie ein)
-    const drain = Math.max(0, missing - 2);
+    const drain = Math.max(0, missing - DRAIN_AFTER);
     const target = last.s.tick + ext - Math.max(0, lead - drain);
     const dt = this.lastNow ? Math.min(250, now - this.lastNow) : 0;
     this.lastNow = now;
     if (this.tick < 0 || Math.abs(target - this.tick) > 90) { this.tick = Math.max(f[0]!.s.tick, target); return this.tick; }
     const err = target - this.tick;
-    // dahinter: aufholen (bis 3-fach); davor: weich abbremsen und warten – nie rückwärts springen
-    let gain = err >= 0 ? Math.min(3, 1 + err * 0.15) : Math.max(0, 1 + err * 0.5);
+    // dahinter: aufholen (bis 3-fach); davor: weich abbremsen (kleine Abweichung ⇒ nur langsamer, nie Stillstand),
+    // erst bei großem Vorsprung (nach einer Pause) warten – nie rückwärts springen
+    let gain = err >= 0 ? Math.min(3, 1 + err * 0.15) : Math.max(0, 1 + err * 0.2);
     if (this.slow < 0.999) gain = Math.min(gain, 1); // Zeitlupe wirkt voll, aufgeholt wird danach
     this.tick += dt * this.rate * gain * this.slow;
     this.tick = Math.min(this.tick, last.s.tick + Math.min(ext, 0.5)); // nicht über das neueste Bild hinaus

@@ -236,11 +236,11 @@ Speicher geben Postgres-Tabellen erst nach `VACUUM FULL` an das Dateisystem zur�
   - Dynamische Kulisse, Fanreaktionen und Gesänge sind unverändert.
 
 ## Update (ohne SQL): kurzer Torjubel, KI-Fankurve, Einlauf überspringen
-- **Torjubel:** Beim Treffer hält die Übertragung nicht an (der Schuss fliegt durch). Jubel und Rückweg laufen in der Unterbrechung der Engine bis zum Wiederanstoß (60 Ticks ⇒ 6 s in Echtzeit); danach steht die Neuaufstellung 1,5 s, bis angepfiffen wird (`RESTART_HOLD_MS`, Presenter). Zusammen ≈ 7,5 s.
+- **Torjubel:** Beim Treffer hält die Übertragung nicht an (der Schuss fliegt durch). Jubel und Rückweg laufen in der Unterbrechung der Engine bis zum Wiederanstoß (60 Ticks ⇒ 5,5 s in Echtzeit bei `MATCH_PLAYBACK_SPEED` 1,1); danach steht die Neuaufstellung 2 s, bis angepfiffen wird (`RESTART_HOLD_MS`, Presenter). Zusammen ≈ 7,5 s.
   - Die Engine protokolliert den Wiederanstoß als Ereignis `kickoff` mit Seite. Zufall, Spieluhr und Physik sind unverändert.
   - Der Client zeigt den Jubel: Torschütze zur Eckfahne, Mitspieler springen. Heimtor: Pegel 100 %. Auswärtstor: Heimfans verstummen, Gästeblock jubelt.
   - Der Wiederanstoß beendet Jubelsound (`endCelebration`), Torhymne und Ereignis-Hüllkurve sofort. Es gibt keine überlappenden Jubel.
-  - Die Partie dauert ≈ 1,5 s länger je Tor; die Simulation selbst bleibt 6 Minuten (bei 1×).
+  - Die Partie dauert ≈ 2 s länger je Tor; die Simulation selbst dauert 327 s (bei 1×, Stand Dezember 2026).
 - **KI-Fankurve (`synthChant.ts`):** keine Musik mehr, stattdessen Sprechchöre, Rufe und synchrones Klatschen.
   - Jeder Rufer hat eine eigene Sprechstimme, also keine gemeinsame Melodie. Dazu viel Stimmrauschen, Klatscher aus vielen einzelnen Impulsen, höchstens eine leise Trommel und Stadionhall.
   - Prüfmaß „Harmonizität“: Kurve ≈ 0,2, gesungener Chor ≈ 0,95.

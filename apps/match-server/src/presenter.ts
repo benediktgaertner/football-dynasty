@@ -8,11 +8,11 @@ import {
 
 /**
  * Wiedergabe: Die komplette Partie wird durchgehend gezeigt – ohne Szenensprünge.
- * Je Tick 0,1 s Bewegungszeit, abgespielt in Echtzeit (100 ms je Tick, Tempo 2×/4× über den Raum).
- * Die Spieluhr läuft unabhängig davon schneller (1,5 s je Tick ⇒ ca. 3 min Echtzeit je Halbzeit).
+ * Je Tick 0,1 s Bewegungszeit, abgespielt mit PLAYBACK_SPEED 1,1 (90,9 ms je Tick, Tempo 2×/4× über den Raum).
+ * Die Spieluhr läuft unabhängig davon schneller (1,5 s je Tick ⇒ ca. 2:45 min Echtzeit je Halbzeit).
  *
  * Tore: Die Übertragung hält beim Treffer nicht an. Der Schuss fliegt bei allen Clients ohne Unterbrechung über die
- * Linie; Jubel und Rückweg sind die Unterbrechung der Engine bis zum Wiederanstoß (60 Ticks ⇒ 6 s bei 1×). Danach
+ * Linie; Jubel und Rückweg sind die Unterbrechung der Engine bis zum Wiederanstoß (60 Ticks ⇒ 5,5 s bei 1×). Danach
  * steht die Neuaufstellung kurz (RESTART_HOLD_MS), bis angepfiffen wird. Clients, die mit Vorlauf hinter dem Server
  * laufen (3D), zeigen den Jubel damit erst nach dem sichtbaren Treffer.
  *
@@ -32,11 +32,11 @@ export type PresenterMessage =
 const FRAME_EVERY = 2; // jeder 2. Tick ⇒ 10 Bilder je Sekunde
 const HALFTIME_MS = 3000;
 /**
- * Wiederanstoß nach einem Tor: Die Mannschaften stehen nach dem Schnitt aufgestellt, angepfiffen wird nach 1,5 s.
+ * Wiederanstoß nach einem Tor: Die Mannschaften stehen nach dem Schnitt aufgestellt, angepfiffen wird nach 2 s.
  * Zusammen mit der Unterbrechung der Engine dauert Tor → Wiederanstoß ≈ 7,5 s Echtzeit (Torjubel-Ton 7–8 s).
  * Gehalten wird an einem ruhenden Bild, nie im Torflug. Die Simulation (Ticks, Zufall, Spieluhr) bleibt unverändert.
  */
-export const RESTART_HOLD_MS = 1500;
+export const RESTART_HOLD_MS = 2000;
 
 export interface PresenterOptions {
   /** bereits verstrichene Echtzeit (bei Wiederaufnahme) – nur für die Anzeige */

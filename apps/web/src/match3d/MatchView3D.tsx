@@ -5,6 +5,7 @@
  */
 import { useEffect, useRef, useState } from 'react';
 import * as THREE from 'three';
+import { MATCH_PLAYBACK_SPEED } from '@fd/shared';
 import type { MatchEvent, RosterTeam, StadiumView } from '../lib/matchClient';
 import type { MatchSound } from '../lib/fanAudio';
 import { createMatchFeed } from '../lib/matchFeed';
@@ -316,7 +317,7 @@ export function MatchView3D({ source, teams, homeColor, awayColor, stadium, slow
       tl.sync();
       ensurePlayers();
       // Torschuss bei 2×/4×: Endflug in Echtzeit (Server-Tempo ≈ Ticks/s ÷ 10)
-      clock.slow = live.current.slow * (h.freeze === null ? tl.goalSlow(clock.tick, clock.ticksPerSecond / 10) : 1);
+      clock.slow = live.current.slow * (h.freeze === null ? tl.goalSlow(clock.tick, clock.ticksPerSecond / (10 * MATCH_PLAYBACK_SPEED)) : 1);
       const T = h.freeze ?? clock.update(now, tl);
       if (director && ball && T >= 0) {
         const evs = live.current.events?.();
