@@ -14,14 +14,16 @@ Die Partie startet im Spielbild der Match-Seite in der **3D-TV-Ansicht**. „▦
   - Zuschauer sehen das Tempo als „N×“-Hinweis.
   - Server: `room.ts` (Abstimmung), `presenter.ts` (Takt); Client: `MatchStage.tsx`.
 - **Ansicht:** Die Wahl 3D/2D ist lokal je Gerät. Ticker, Ton, Banner und Uhr laufen in beiden Ansichten weiter.
-  - In 3D folgen Ton und Ereignisbanner dem gezeigten Bild (`lib/matchFeed.ts`).
-  - Kann das Gerät kein WebGL, fällt die Seite automatisch auf „Simulation“ zurück.
+  - In 3D folgen Ton, Ereignisbanner, **Anzeigetafel (Spielstand, Minute) und Ticker** dem gezeigten Bild (`lib/matchFeed.ts`, `MatchStage.onShown`): Tor und neuer Spielstand erscheinen erst, wenn der Ball im Bild hinter der Linie ist (der Server ist ≈ 0,8 s voraus).
+  - Von Anstoß bis Abpfiff bleibt die Ansicht durchgehend 3D: keine Abblenden, die Halbzeit ist eine Einblendung oben im Bild (das Stadion bleibt sichtbar). Taktik, Wechsel und Tempo liegen als Bedienelemente über dem Bild.
+  - Nur wenn das Gerät kein WebGL kann oder die 3D-Daten nicht laden, fällt die Seite auf „Simulation“ zurück. Der Einlauf vor dem Anpfiff zeigt wie bisher die 2D-Choreografie und schwenkt in den letzten 5,5 s in 3D.
 
 ## Aufbau (apps/web/src/match3d)
 
 | Datei | Aufgabe |
 |---|---|
-| `MatchView3D.tsx` | Renderer, TV-Kamera, Bildschleife, Abblende bei Schnitten, Kennzahlen (fps, Draw Calls, Dreiecke, Schnitte) |
+| `MatchView3D.tsx` | Renderer (Renderauflösung, Kantenglättung, Texturfilter), Bildschleife, Schnitte ohne Abblende, Kennzahlen (fps, Draw Calls, Dreiecke, Schnitte, Renderauflösung) |
+| `tvCamera.ts` | Fernsehkamera: Position, Schwenk, Zoom, Vorlauf in Spielrichtung, Schuss-Framing, Dämpfung (getestet in `tvCamera.test.ts`) |
 | `timeline.ts` | Bildverlauf des Servers als tickgenaue Zeitfunktion; läuft `LEAD_TICKS = 8` Ticks hinter dem neuesten Bild (Vorlauf für Ausholbewegungen) und folgt dem Server-Tempo. Schätzt das Tempo aus den letzten ≈ 1,2 s (robust gegen gebündelt eintreffende Bilder), baut den Vorlauf erst nach 360 ms ohne Bild ab (`DRAIN_AFTER_MS`) und regelt nach dem normalen Schritt weich nach: kein Stocken, Vorlauf ≈ 8 Ticks bei 5–60 fps und 1×–4× |
 | `director.ts` | Bewegungsregie: Laufzyklen im Gleichtakt, Abspieltempo = echte Geschwindigkeit; Aktionen werden so geplant, dass der Kontakt-Frame des Clips genau auf den Kontakt-Tick des Servers fällt |
 | `ball.ts` | Ballmodell: Flugbahnen zwischen den Kontaktpunkten am Körper, Dribbling, Ball in den Händen, freie Bälle und Abpraller |
@@ -40,7 +42,33 @@ Die Partie startet im Spielbild der Match-Seite in der **3D-TV-Ansicht**. „▦
 - Dazu kommen die letzten Ballkontakte (Annahme, Pass, Schuss, Tackling, Abfangen, Klärung, Block, Parade, Fang).
 - Diese Daten ändern den Spielablauf nicht.
 
-**TV-Kamera:** auf der Haupttribüne (Seite y = 68) 19 m hoch und 30 m hinter der Seitenlinie, Blickwinkel 26°. Sie folgt dem Ball weich und zoomt in Tornähe etwas heran. Teile der Haupttribüne, die hinter bzw. unter der Kamera liegen, werden ausgeblendet (`stadium.cull`), damit nichts das Bild verdeckt.
+**TV-Kamera (`tvCamera.ts`, Stand Dezember 2026):** Hauptkamera auf der Haupttribüne (Seite y = 68), 21 m hoch und 27 m hinter der Seitenlinie, Blick ≈ 18–20° nach unten (vorher 19 m / 30 m mit festem Bildwinkel und ≈ 60 m Bildbreite). Sie fährt nur wenig seitlich mit (30 % der Ballposition, höchstens ± 16 m) und folgt dem Spiel durch Schwenken und Zoomen – in Tornähe schaut sie schräg auf Strafraum und Tor.
+- **Bildbreite am Ball:** 39 m im Mittelfeld (Passwege sichtbar), 32 m im Angriffsdrittel. Der Bildwinkel wird aus der gewünschten Breite und dem Seitenverhältnis berechnet.
+- **Raum in Spielrichtung:** Bildmitte 5 m vor dem Ball in Angriffsrichtung, im Angriffsdrittel bis 9 m (das Tor kommt früh ins Bild).
+- **Ruhig bei kurzen Pässen:** Totzone ± 3,5 m, kritisch gedämpfte Federn (Schwenk ω = 1,7, höchstens 26 m/s; Höhe ω = 1,1; Zoom ω = 1,3).
+- **Lange Bälle:** Ab ≈ 16 m Flugweite zieht die Bildmitte schon beim Abspiel bis zu 80 % in Richtung Zielpunkt, ohne Totzone und mit straffer Feder (ω = 2,9) – die Kamera ist vor dem Ball am Ziel.
+- **Torschuss** (läuft, beginnt in ≤ 0,6 s oder endete vor ≤ 1,4 s): Bildmitte zwischen Schütze und Tor, Breite = Abstand + 18 m (30–54 m) – Schütze, Ballweg und Tor bleiben im Bild.
+- **Torjubel:** Torschütze in der Bildmitte, Breite 34 → 26 m.
+- **Schnitt** (Neuaufstellung): Kamera springt ohne Fahrt auf die neue Einstellung.
+- Ecke (Kamera an der Eckfahne) und Einlauf-Schwenk setzen auf dieser Kamera auf. Teile der Haupttribüne hinter bzw. unter der Kamera werden ausgeblendet (`stadium.cull`).
+
+## Durchgehend 3D: Neustarts ohne Abblende (Dezember 2026)
+
+Vorher blendete die Ansicht bei jedem Szenenwechsel mit Spielersprung > 2,5 m und bei jedem versetzten Ball kurz schwarz ab (gemessen ≈ 17 Sprünge von 2,5–25 m je Partie, dazu Ballsprünge) – auch mitten in Chancen, z. B. beim Kopfball nach einer Ecke (der Kopfballspieler sprang im Mittel 33 m). Jetzt:
+- **Engine** (`packages/engine/src/engine.ts`, Ergebnis-neutral, siehe `BALANCING.md`): Der Einwerfer bzw. Torwart beim Abstoß wird zu Beginn der Unterbrechung bestimmt und läuft während der Unterbrechung an den Ausführungsort; der Gefoulte bleibt beim indirekten Freistoß am Tatort; bei Ecken steht die Strafraumbesetzung (Kopfballspieler, Bewacher, Raumdeckung, Absicherung) schon beim Schnitt auf die Eckfahne, und der Kopfballspieler läuft während des Flugs zum Treffpunkt. Mittlere Sprünge (2,5–25 m) je Partie: 17,4 → 3,5; Kopfball nach Ecke im Mittel 33 m → 2 m.
+- **Client** (`director.ts`, `ball.ts`, `MatchView3D.tsx`):
+  - Versetzt der Server einzelne Spieler (weniger als 6 Spieler > 2,5 m, keiner weiter als 12 m), laufen sie sichtbar hin (im Mittel höchstens 6 m/s, 0,6–2 s, Laufanimation aus dem Restweg). Steht einer weiter weg, wird geschnitten – vorher lief er in 2 s bis zu 25 m/s schnell.
+  - Inszenierungen (Foul, Torjubel, Eckenschütze) geben den Spieler in natürlichem Tempo an den Server zurück: Der Rückweg dauert so lange, wie er bei höchstens 4 m/s zusätzlich braucht (vorher immer 0,8 s – ein Foulopfer, das der Server schon 16 m weiter in den Strafraum geschickt hatte, glitt mit bis zu 40 m/s dorthin). Führt ein anderer den Freistoß aus, bleibt das Opfer nicht am Tatort liegen (leichtes Foul: nur Stolpern). Ersetzt eine neue Inszenierung eine noch laufende (Torjubel während des Rückwegs nach Foul oder Ecke), beginnt sie dort, wo der Spieler gerade steht, und gleicht den Versatz ebenfalls mit höchstens 4 m/s zusätzlich aus (vorher sprang er bis zu 16 m).
+  - Ein versetzter Ball wird in einem flachen Bogen an den Ausführungsort gebracht (0,35–1,1 s) – die Kamera folgt ihm und zeigt so, wie der Ball zur nächsten Szene kommt.
+  - Neuaufstellungen (Anstoß nach Tor, Halbzeit, Ecke) sind harte Schnitte wie in der TV-Regie: Spieler, Ball und Kamera sofort an der neuen Stelle, bei der Ecke direkt die Kamera an der Eckfahne und der Schütze schon im Schnittbild an der Fahne (vorher ein Bild später). Kein Schwarzbild.
+  - Prüfstand: `probe.step` (größte Spielerbewegung je Bild), `probe.stepId` (welcher Spieler) und `probe.cut` je Bild, in `record3d.mjs` im Trace (`step`, `who`, `cut`).
+
+## Bildschärfe und Licht (Dezember 2026)
+
+- **Renderauflösung:** Retina voll (2×, vorher auf dem iPad 1,5×), auf 1×-Bildschirmen 1,5-fach überabgetastet (Bild wird größer gerendert und vom Browser verkleinert: feinere Linien, Netz, Spieler). Fällt die Bildrate 2 s lang unter 45 Bilder/s, sinkt der Faktor in Stufen von 0,25 bis höchstens 1. `?pr=1` (bzw. 1,5/2) setzt ihn fest. Kennzahlen: `stats.buffer` (Renderauflösung), `stats.css`, `stats.pixelRatio`, `stats.dpr`.
+- **Kantenglättung:** MSAA des Browsers (`antialias: true`) plus Überabtastung; Mähstreifen im Rasen-Shader mit pixelbreiter Kante (`fwidth`), feines Rasenrauschen wird mit der Entfernung ausgeblendet – kein Flimmern der Streifen und Strafraumlinien in Bewegung.
+- **Texturfilter:** anisotrop bis 8× für Netz, Banden, Zuschauer und Trikots (flacher Blickwinkel der TV-Kamera).
+- **Licht:** Sonne schräg hinter der Kamera (links, ≈ 45° hoch): Spieler von vorn beleuchtet, Schatten fallen sichtbar zur Gegengerade. Etwas weniger Himmelslicht (mehr Kontrast), Rasen matt (kein Ausbleichen unter flachem Blick), Schattenkarte 4096² am Desktop (iPad 2048²), Schattenbereich ± 72 × ± 56 m. Leichte Luftperspektive ab 150 m (entfernte Tribünen).
 
 ## Spielertypen
 
@@ -196,7 +224,7 @@ python3 scripts/blender/make_faces.py
   - Der Torschütze reagiert sofort und läuft jubelnd weg.
   - Die Mitspieler drehen sich zu ihm, laufen hin oder reißen die Arme hoch.
   - Spieler und Fans bleiben in Bewegung; die Fans der Torseite springen, die anderen werden still.
-  - Danach stellen sich alle zum Anstoß auf (Schnitt mit Abblende). Die Aufstellung steht 2 s, dann wird angepfiffen (Tor → Anpfiff ≈ 7,5 s, Jubelton 7–8 s).
+  - Danach stellen sich alle zum Anstoß auf (harter Schnitt, ohne Abblende). Die Aufstellung steht 2 s, dann wird angepfiffen (Tor → Anpfiff ≈ 7,5 s, Jubelton 7–8 s).
 - **Foul:**
   - Der Kontakt ist am Tatort zu sehen.
   - Ein leichtes Foul lässt das Opfer stolpern. Ein hartes Foul bringt es zu Fall; es bleibt liegen und steht wieder auf.
@@ -287,6 +315,8 @@ Bilder: `docs/match3d/wing_tv.jpg` (TV-Kamera), `wing_close.jpg` (Kontakte in Na
   - Zwei Manager: schneller nur gemeinsam, langsamer sofort.
   - Gleichlauf beider Clients, Ansicht lokal.
 - **Server:** `presenter.test.ts` (Dauer 327 s ± Haltezeiten, Halbzeit ≈ 164 s, Tor → Wiederanstoß ≈ 7,5 s, kein Anhalten im Torflug, Haltezeit nur an der Neuaufstellung), `wsServer.test.ts` (Tempo-Abstimmung).
+- **TV-Kamera:** `tvCamera.test.ts` (Neigung und Bildbreite im Mittelfeld, Angriffsdrittel mit Raum in Spielrichtung, ruhig bei kurzen Pässen, langer Ball bleibt im Bild, Torschuss-Framing, kein Überschwingen).
+- **Inszenierung:** `staging.test.ts` (Foulopfer läuft in natürlichem Tempo zur Serverposition, Torjubel übernimmt eine laufende Inszenierung ohne Sprung).
 - **Client-Uhr:** `timeline.test.ts` (gebündelte Bilder mit 90 ms Schwankung ohne Stocken, gleichmäßige Schritte bei 60 fps, 4× und Tempowechsel bei 5 fps, Server-Pause wird bis zum letzten Bild ausgespielt).
 - **Engine-Bewegung:** `packages/engine/test/movement.test.ts` (Beschleunigung, Abbremsen vor Wende, langsame Korrekturschritte, Höchsttempo, Freilaufen, Aufdrehen/Ablegen, Gegenpressing).
 

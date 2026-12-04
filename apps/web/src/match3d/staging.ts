@@ -5,13 +5,15 @@
  *   nahe Mitspieler laufen zu ihm und klatschen/jubeln, weiter entfernte bleiben stehen und reißen die Arme
  *   hoch, der Gegner lässt die Köpfe hängen. Läuft bis zum Schnitt vor dem Wiederanstoß (Engine-Pause 6 s).
  * - Foul: Täter grätscht bzw. stellt sich in den Zweikampf, das Opfer stolpert (leichtes Foul) oder fällt,
- *   bleibt kurz liegen und steht auf (Karte/Verletzung ⇒ hartes Foul). Das Opfer bleibt dabei am Tatort,
- *   damit der Freistoß ohne sichtbaren Sprung beginnt.
+ *   bleibt kurz liegen und steht auf (Karte/Verletzung ⇒ hartes Foul). Führt es den Freistoß selbst aus, bleibt
+ *   es am Tatort (Freistoß ohne sichtbaren Sprung); führt ein anderer aus (direkter Freistoß, Elfmeter), läuft es
+ *   wie beim Server gleich in den Strafraum (leichtes Foul: nur Stolpern).
  * - Ecke: Regiekamera an der Eckfahne (Fahne, Ball, Schütze und Strafraum im Bild), nach dem Schuss
  *   fährt sie in die Fernsehkamera zurück und folgt dem Flug.
  *
  * Positionen während der Inszenierung: Hermite-Bahnen zwischen Schlüsselpunkten (Position + Tempo),
- * danach weiche Rückkehr zur Serverposition (bzw. Schnitt beim Wiederanstoß).
+ * danach weiche Rückkehr zur Serverposition (bzw. Schnitt beim Wiederanstoß) – in natürlichem Tempo: je weiter der
+ * Server den Spieler inzwischen gezogen hat, desto länger der Rückweg (höchstens REL_SPEED m/s zusätzlich).
  */
 import type { MatchEvent } from '../lib/matchClient';
 import { hashId } from './appearance';
@@ -27,6 +29,12 @@ interface Path {
   release: number;
   /** Ende (nach release + Überblendung bzw. am Schnitt) */
   end: number;
+  /** Dauer der Rückkehr zur Serverposition (Ticks), beim ersten Bild nach release aus dem Abstand bestimmt */
+  relDur?: number;
+  /** vorherige, beim Setzen noch laufende Bahn: gilt bis zum Start dieser Bahn weiter */
+  prev?: Path;
+  /** Übernahme von der vorherigen Bahn: Versatz am Start (dort stand der Spieler), klingt in natürlichem Tempo ab */
+  entry?: { d: V2; dur: number };
   /** nur gültig in dieser Szene (Schnitt beendet die Inszenierung) */
   scene: number | null;
 }
@@ -48,10 +56,12 @@ export interface CornerShot {
   /** Schuss-Tick, für den die Bahn des Schützen geplant ist */
   planned: number | null;
 }
-/** Engine: Ecke wird 3,5 s nach dem Aus ausgeführt (Schätzung, bis der Flug bekannt ist) */
-const CORNER_DELAY = 35;
+/** Engine: Ecke wird 3 s nach dem Aus ausgeführt (`STOP.corner`; Schätzung, bis der Flug bekannt ist) */
+const CORNER_DELAY = 30;
 
-const BLEND = 8; // Ticks Rückkehr zur Serverposition
+const BLEND = 8; // Ticks Rückkehr zur Serverposition (mindestens)
+/** Rückweg zur Serverposition: höchstens so schnell (m/s, mittel) zusätzlich zum Lauf des Spielers beim Server */
+const REL_SPEED = 4;
 
 function hermite(a: Key, b: Key, t: number, out: V2): V2 {
   const d = (b.t - a.t) * TICK_S;
@@ -107,7 +117,12 @@ export class Staging {
       if (best) {
         c.kick = best.t0; c.land = best.t1;
         const by = best.by ?? c.taker;
-        if (by !== c.taker) { if (c.taker) this.paths.delete(c.taker); c.taker = by; c.planned = null; }
+        if (by !== c.taker) {
+          // anderer Schütze als vorgesehen: bisherige Bahn in natürlichem Tempo zurück zum Server (kein Sprung)
+          const old = c.taker ? this.paths.get(c.taker) : null;
+          if (old && T < old.release) { old.release = Math.max(old.keys[0]!.t, T); old.relDur = undefined; }
+          c.taker = by; c.planned = null;
+        }
         // Bahn nur neu planen, wenn der Schuss anders liegt als geschätzt (oder noch keine Bahn besteht)
         if (c.live !== null && c.planned !== c.kick) this.takerPath(c, T);
       }
@@ -116,20 +131,69 @@ export class Staging {
 
   /** inszenierte Position (Platzkoordinaten) – false, wenn der Spieler der Serverposition folgt */
   pos(id: string, T: number, server: V2 | null, out: V2): boolean {
-    const p = this.paths.get(id);
-    if (!p || T < p.keys[0]!.t || T > p.end) return false;
+    let p = this.paths.get(id);
+    if (p && T < p.keys[0]!.t && p.prev) p = p.prev;
+    return !!p && this.posOf(p, id, T, server, out);
+  }
+
+  private posOf(p: Path, id: string, T: number, server: V2 | null, out: V2): boolean {
+    // Rückweg: Dauer aus dem Abstand zur Serverposition bei der Freigabe (kein Gleiten mit 20–40 m/s); 2 Ticks danach
+    // gemessen, weil der Server den Spieler im Freigabe-Tick oft versetzt (Eckenschütze an die Fahne)
+    if (p.relDur === undefined && T > p.release && p.end >= p.release) {
+      const sv = this.tl.playerPos(id, p.release + 2, [0, 0]);
+      const d = sv ? Math.hypot(sv[0] - this.pathPos(p, p.release, this.tmp)[0], sv[1] - this.tmp[1]) : 0;
+      p.relDur = Math.max(BLEND, Math.ceil(d / REL_SPEED / TICK_S));
+      p.end = p.release + p.relDur;
+    }
+    if (T < p.keys[0]!.t || T > p.end) return false;
     if (p.scene !== null && (this.tl.frameAt(T)?.scene ?? p.scene) !== p.scene) return false;
+    this.pathPos(p, T, out);
+    if (T > p.release && server) {
+      const w = smooth((T - p.release) / (p.relDur ?? BLEND));
+      out[0] += (server[0] - out[0]) * w; out[1] += (server[1] - out[1]) * w;
+    }
+    return true;
+  }
+
+  /**
+   * Neue Bahn (Jubel, Foul). Läuft noch eine (z. B. Rückweg nach Foul oder Ecke), gilt sie bis zum Start der neuen
+   * weiter; die neue beginnt dort, wo die alte dann steht, und gleicht den Versatz zu ihren eigenen Punkten in
+   * natürlichem Tempo aus (höchstens REL_SPEED m/s zusätzlich) – kein Sprung und kein Hinhetzen beim Ersetzen.
+   */
+  private setPath(id: string, np: Path): void {
+    const old = this.paths.get(id);
+    if (old && old !== np) {
+      old.prev = undefined;
+      const t0 = np.keys[0]!.t;
+      if (old.end >= t0 - 40) np.prev = old;
+      const at: V2 = [0, 0];
+      if (t0 >= old.keys[0]!.t && this.posOf(old, id, t0, this.tl.playerPos(id, t0, [0, 0]), at)) {
+        const k0 = np.keys[0]!.p, d: V2 = [at[0] - k0[0], at[1] - k0[1]], len = Math.hypot(d[0], d[1]);
+        if (len > 0.05) np.entry = { d, dur: Math.max(BLEND, Math.ceil(len / REL_SPEED / TICK_S)) };
+      }
+    }
+    this.paths.set(id, np);
+  }
+
+  /** Position auf der Bahn samt Übernahme-Versatz (ohne Rückweg zum Server) */
+  private pathPos(p: Path, T: number, out: V2): V2 {
+    this.keyPos(p, T, out);
+    if (p.entry) {
+      const w = 1 - smooth((T - p.keys[0]!.t) / p.entry.dur);
+      out[0] += p.entry.d[0] * w; out[1] += p.entry.d[1] * w;
+    }
+    return out;
+  }
+
+  /** Position auf der Bahn (ohne Rückweg zum Server) */
+  private keyPos(p: Path, T: number, out: V2): V2 {
     const k = p.keys;
     let i = 0;
     while (i < k.length - 2 && T > k[i + 1]!.t) i++;
     const a = k[i]!, b = k[Math.min(k.length - 1, i + 1)]!;
     if (T >= k[k.length - 1]!.t) { out[0] = k[k.length - 1]!.p[0]; out[1] = k[k.length - 1]!.p[1]; }
     else hermite(a, b, T, out);
-    if (T > p.release && server) {
-      const w = smooth((T - p.release) / BLEND);
-      out[0] += (server[0] - out[0]) * w; out[1] += (server[1] - out[1]) * w;
-    }
-    return true;
+    return out;
   }
 
   /** wird gerade inszeniert (für die Schnitt-Erkennung) */
@@ -147,17 +211,20 @@ export class Staging {
   }
 
   /**
-   * Ecke „scharf“ schalten, sobald der gezeigte Ball an der Fahne liegt (nach dem Ausball, meist mit Abblende)
-   * – erst dann Schnitt auf die Eckfahnen-Kamera. Liefert true im Bild des Schnitts.
+   * Ecke „scharf“ schalten, sobald der gezeigte Ball an der Fahne liegt (nach dem Ausball) – dann Schnitt auf die
+   * Eckfahnen-Kamera. `now`: Schnitt sofort (Neuaufstellung im Strafraum, Ball liegt beim Server schon an der Fahne).
+   * Liefert true im Bild des Schnitts.
    */
-  cornerLive(T: number, ball: readonly number[]): boolean {
+  cornerLive(T: number, ball: readonly number[], now = false): boolean {
     for (const c of this.corners) {
       if (c.live !== null || T < c.from || (c.kick !== null && T > c.kick)) continue;
       const at = this.tl.ball(T, [0, 0, 0]);
       const placed = Math.hypot(at[0] - c.flag[0], at[1] - c.flag[1]) < 3;
       if (!placed) continue;
-      if (Math.hypot(ball[0]! - at[0], ball[1]! - at[1]) > 1.5 && T < c.from + 22) continue;
+      if (!now && Math.hypot(ball[0]! - at[0], ball[1]! - at[1]) > 1.5 && T < c.from + 22) continue;
       c.live = T;
+      // Schütze: im Bild direkt nach dem Aus fehlt die Standard-Angabe oft noch – jetzt liegt der Ball, der Server kennt ihn
+      if (!c.taker) { const sp = this.tl.frameAt(T)?.s.setPiece; if (sp?.kind === 'corner' && sp.taker) c.taker = sp.taker; }
       this.takerPath(c, T);
       return true;
     }
@@ -200,6 +267,11 @@ export class Staging {
       this.pos(id, T, null, p); this.pos(id, T - 1, null, p0); this.pos(id, T + 1, null, p1);
       keys.push({ t: T, p, v: [(p1[0] - p0[0]) / (2 * TICK_S), (p1[1] - p0[1]) / (2 * TICK_S)] });
       if (K - 7 > T + 3) keys.push({ t: K - 7, p: R, v: [0, 0] });
+    } else if (T > c.live + 1) {
+      // erst jetzt bekannt (Ecke läuft schon im Bild): von der aktuellen Position zum Anlaufpunkt, kein Sprung
+      const p0 = this.tl.playerPos(id, T, [0, 0]), v0 = this.tl.playerVel(id, T, [0, 0]);
+      if (p0) keys.push({ t: T, p: [p0[0], p0[1]], v: [v0[0], v0[1]] });
+      if (!p0 || K - 3 > T + 3) keys.push({ t: Math.max(T + 3, K - 3), p: R, v: [0, 0] });
     } else {
       const avail = K - T;
       if (avail >= 22) {
@@ -267,7 +339,7 @@ export class Staging {
     const runT = Math.max(12, Math.round((run / 6.2) / TICK_S) + 4);
     const arrive = g + 2 + runT;
     const h = hashId(`${e.playerId}|${g}`);
-    this.paths.set(e.playerId!, { keys: [{ t: g, p: [p0[0], p0[1]], v: [v0[0], v0[1]] }, { t: arrive, p: target, v: [0, 0] }], release: end + 99, end, scene });
+    this.setPath(e.playerId!, { keys: [{ t: g, p: [p0[0], p0[1]], v: [v0[0], v0[1]] }, { t: arrive, p: target, v: [0, 0] }], release: end + 99, end, scene });
     const toCam = yawTo(0, 1) + (h % 2 ? 0.35 : -0.35);
     const first = h % 3 === 0 ? 'Point_Sky' : 'Cheer';
     schedule({ id: e.playerId!, key: `cel${g}a`, clip: first, startTick: arrive - 1, yaw: toCam });
@@ -297,12 +369,12 @@ export class Staging {
         const start = g + 5 + ring * 3 + (hm % 4);
         const len = Math.hypot(slot[0] - m.p[0], slot[1] - m.p[1]);
         const t1 = Math.max(arrive + 2, start + Math.round(len / 6.4 / TICK_S) + 4);
-        this.paths.set(m.id, { keys: [{ t: g, p: m.p, v: m.v }, { t: start, p: stop, v: [0, 0] }, { t: t1, p: slot, v: [0, 0] }], release: end + 99, end, scene });
+        this.setPath(m.id, { keys: [{ t: g, p: m.p, v: m.v }, { t: start, p: stop, v: [0, 0] }, { t: t1, p: slot, v: [0, 0] }], release: end + 99, end, scene });
         const face = yawTo(target[0] - slot[0], target[1] - slot[1]);
         schedule({ id: m.id, key: `cel${g}m`, clip: hm % 2 ? 'Clap' : 'Cheer', startTick: t1, yaw: face });
         ring++;
       } else {
-        this.paths.set(m.id, { keys: [{ t: g, p: m.p, v: m.v }, { t: g + 7, p: stop, v: [0, 0] }], release: end + 99, end, scene });
+        this.setPath(m.id, { keys: [{ t: g, p: m.p, v: m.v }, { t: g + 7, p: stop, v: [0, 0] }], release: end + 99, end, scene });
         if (hm % 5 < 3) schedule({ id: m.id, key: `cel${g}m`, clip: hm % 2 ? 'Cheer' : 'Clap', startTick: g + 8 + (hm % 6), yaw: yawTo(p0[0] - stop[0], p0[1] - stop[1]) });
       }
     }
@@ -311,7 +383,7 @@ export class Staging {
       const stop = clampPitch([o.p[0] + o.v[0] * 0.4, o.p[1] + o.v[1] * 0.4]);
       // Torwart: Hechtsprung läuft noch – erst danach stehen bleiben
       const t0 = this.isKeeper(o.id) ? g + 14 : g + 8;
-      this.paths.set(o.id, { keys: [{ t: g, p: o.p, v: o.v }, { t: t0, p: stop, v: [0, 0] }], release: end + 99, end, scene });
+      this.setPath(o.id, { keys: [{ t: g, p: o.p, v: o.v }, { t: t0, p: stop, v: [0, 0] }], release: end + 99, end, scene });
       if (ho % 3 !== 0) schedule({ id: o.id, key: `cel${g}o`, clip: 'Dejected', startTick: t0 + (ho % 8), yaw: yawTo(goalX - stop[0], PW / 2 - stop[1]) + Math.PI });
     }
   }
@@ -328,7 +400,11 @@ export class Staging {
     const h = hashId(`${off}|${vic}|${f}`);
     // Schwere: Karte/Verletzung/Elfmeter ⇒ hart (Fallen, liegen, aufstehen); sonst meist Stolpern, ab und zu ein leichter Fall
     const hard = card || injury || penalty;
-    const fall = hard || h % 100 < 35;
+    // Führt ein anderer den Freistoß aus (direkter Freistoß, Elfmeter), schickt der Server das Opfer gleich in den Strafraum
+    const fr = this.tl.frameAt(f + 1);
+    const sp = fr && fr.s.tick >= f ? fr.s.setPiece : null;
+    const elsewhere = !!sp?.taker && sp.taker !== vic;
+    const fall = hard || (!elsewhere && h % 100 < 35);
     const pv = this.tl.playerPos(vic, f, [0, 0]);
     const po = this.tl.playerPos(off, f, [0, 0]);
     if (!pv || !po) return;
@@ -349,8 +425,9 @@ export class Staging {
     const stand = up + 13;
     schedule({ id: vic, key: `foul${f}v`, clip: 'Soccer_Trip', startTick: f - 1, exitT: 1.25 + lie * TICK_S, yaw: run });
     schedule({ id: vic, key: `foul${f}u`, clip: 'Soccer_Tackle', startTick: up, clipStart: 1.45, exitT: 2.6, yaw: run });
-    // Opfer bleibt am Tatort (der Freistoß beginnt dort), Täter bleibt kurz stehen
+    // Opfer bleibt am Tatort, wenn es selbst ausführt (der Freistoß beginnt dort); sonst läuft es nach dem Aufstehen los
     const slide: V2 = clampPitch([pv[0] + vv[0] * 0.12, pv[1] + vv[1] * 0.12]);
-    this.paths.set(vic, { keys: [{ t: f, p: [pv[0], pv[1]], v: [vv[0], vv[1]] }, { t: f + 4, p: slide, v: [0, 0] }], release: Math.max(stand, f + 31), end: Math.max(stand, f + 31) + BLEND, scene: null });
+    const release = elsewhere ? stand : Math.max(stand, f + 31);
+    this.setPath(vic, { keys: [{ t: f, p: [pv[0], pv[1]], v: [vv[0], vv[1]] }, { t: f + 4, p: slide, v: [0, 0] }], release, end: release + BLEND, scene: null });
   }
 }

@@ -46,9 +46,10 @@ for (let i = 0; i < frames; i++) {
   for (const [at, v] of tempoAt) if (Math.abs(at - t) < 500 / fps) await p.evaluate((v) => { window.__m3d.lm.source.tempo = v; }, v);
   await p.evaluate((ms) => window.__m3d.rec.step(ms), 1000 / fps);
   await raf();
-  const s = await p.evaluate(() => { const m = window.__m3d, h = m.handle.current, pr = h.probe; return { tick: +h.tick.toFixed(2), latest: pr.latest, ball: pr.ball.map((x) => +x.toFixed(2)), mode: pr.mode, cam: pr.cam.map((x) => +x.toFixed(1)), fade: +pr.fade.toFixed(2), status: m.lm.status, ev: m.lm.events.length }; });
+  const s = await p.evaluate(() => { const m = window.__m3d, h = m.handle.current, pr = h.probe; return { tick: +h.tick.toFixed(2), latest: pr.latest, ball: pr.ball.map((x) => +x.toFixed(2)), mode: pr.mode, cam: pr.cam.map((x) => +x.toFixed(1)), fade: +pr.fade.toFixed(2), step: +(pr.step ?? 0).toFixed(2), who: pr.stepId ?? null, cut: pr.cut ?? null, cuts: h.stats.cuts, ballCuts: h.stats.ballCuts, pr: h.stats.pixelRatio ?? null, buf: h.stats.buffer ?? null, status: m.lm.status, ev: m.lm.events.length }; });
   trace.push({ t: +t.toFixed(1), ...s });
   if (i % every === 0) await p.screenshot({ path: `${out}/f_${String(n++).padStart(5, '0')}.png` });
+  if (i > 0 && i % 500 === 0) console.log('Bild', i, 'von', frames);
 }
 writeFileSync(`${out}/trace.json`, JSON.stringify(trace));
 if (gait) {

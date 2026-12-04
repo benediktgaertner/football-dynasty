@@ -68,6 +68,12 @@ const VIS = TICK_SECONDS;
 const TS = 0.8;
 /** Sekunden Fußballzeit → Ticks */
 const sec = (s: number) => Math.round(s / TICK_SECONDS);
+/**
+ * Unterbrechungen (Sekunden Bewegungszeit bis zur Ausführung). Zügiger als früher (Einwurf 2 → 1,5 s, Abstoß 2,5 → 2 s,
+ * Freistoß 3 → 2,5 s, Ecke 3,5 → 3 s, Abseits 2,5 → 2 s, Wechsel 2,5 → 2 s, Torwart hält nach Parade 4 → 2,5 s):
+ * weniger toter Ball, flotterer Spielfluss. Jubel nach Toren (6 s) und Elfmeter (4 s) unverändert.
+ */
+const STOP = { throwIn: 1.5, goalKick: 2, freeKick: 2.5, corner: 3, offside: 2, sub: 2, keeperHold: 2.5 } as const;
 const ACCEL = 5.5 * VIS; // max. Geschwindigkeitsänderung je Tick (m/s)
 /** Abbremsen vor engen Richtungswechseln: 1,25-fache Beschleunigung (ca. 7 m/s²) */
 const BRAKE_F = 1.25;
@@ -248,6 +254,13 @@ export class MatchEngine {
   private deadBall = false;
   private restartIn = 0;
   private setPiece: SetPieceSetup | null = null;
+  /**
+   * Ausführender eines Neustarts ohne Standardaufstellung (Einwurf, Abstoß): läuft während der Unterbrechung zum
+   * Ausführungsort (Rahmen seines Teams) statt beim Neustart dorthin versetzt zu werden (kein Sprung im Bild).
+   */
+  private restartRun: { p: LivePlayer; u: number; v: number } | null = null;
+  /** Kopfballspieler einer Ecke: läuft während des Flugs zum Treffpunkt (Rahmen seines Teams) */
+  private flightRun: { p: LivePlayer; u: number; v: number } | null = null;
   private restart: (() => void) | null = null;
 
   constructor(setup: MatchSetup) {
@@ -954,7 +967,9 @@ export class MatchEngine {
         if (p === this.carrier && !this.flight) continue;
         let [tu, tv] = this.targetFor(p, t);
         let urgency = 0.6;
-        const spt = this.deadBall && this.setPiece ? this.setPieceTarget(p, this.setPiece) : null;
+        const spt = this.deadBall && this.setPiece ? this.setPieceTarget(p, this.setPiece)
+          : this.deadBall && this.restartRun?.p === p ? [this.restartRun.u, this.restartRun.v] as [number, number]
+          : this.flight && this.flightRun?.p === p ? [this.flightRun.u, this.flightRun.v] as [number, number] : null;
         if (spt) {
           [tu, tv] = spt; urgency = 1;
         } else {
@@ -1150,7 +1165,9 @@ export class MatchEngine {
   /** Spielunterbrechung mit Neustart nach kurzer Pause (ermöglicht Wechsel = Wechselfenster) */
   private stoppage(ticks: number, restart: () => void, setPiece?: SetPieceSetup): void {
     const r0 = restart;
-    restart = setPiece ? () => { this.setPiece = null; r0(); } : () => { this.cut = true; this.setPiece = null; r0(); };
+    restart = setPiece ? () => { this.setPiece = null; this.restartRun = null; r0(); } : () => { this.cut = true; this.setPiece = null; this.restartRun = null; r0(); };
+    this.restartRun = null;
+    this.flightRun = null;
     this.deadBall = true;
     this.restartIn = ticks;
     this.restart = restart;
@@ -1267,10 +1284,11 @@ export class MatchEngine {
 
   private goalKick(side: Side): void {
     const gk = this.keeper(this.teams[side]);
-    this.stoppage(sec(2.5), () => {
-      if (gk) { gk.u = 6; gk.v = GOAL_V; this.giveBall(gk, Math.round(3 * TS)); }
+    this.stoppage(sec(STOP.goalKick), () => {
+      if (gk) { this.snap(gk, 6, GOAL_V); this.giveBall(gk, Math.round(3 * TS)); }
       else this.kickoff(side);
     });
+    if (gk) this.restartRun = { p: gk, u: 6, v: GOAL_V };
   }
 
   step(): void {
@@ -1298,7 +1316,7 @@ export class MatchEngine {
       // Vorgemerkte Wechsel spätestens nach 45 virtuellen Sekunden ausführen
       for (const s of ['home', 'away'] as const) {
         const t = this.teams[s];
-        if (t.pendingSubs.length && this.tick - t.pendingSince > sec(5)) this.stoppage(sec(2.5), this.resumeAfterSub(s));
+        if (t.pendingSubs.length && this.tick - t.pendingSince > sec(5)) this.stoppage(sec(STOP.sub), this.resumeAfterSub(s));
       }
       if (!this.deadBall) this.play();
     }
@@ -1533,14 +1551,16 @@ export class MatchEngine {
     }
     const dGoal = dist(u, v, GOAL_U, GOAL_V);
     const direct = dGoal < 30 && Math.abs(v - GOAL_V) < 22;
-    this.stoppage(sec(3), () => {
+    this.stoppage(sec(STOP.freeKick), () => {
       if (direct) this.directFreeKick(vt, u, v);
       else {
         const vic = victim.onPitch ? victim : this.onPitch(vt.side).find((p) => p.slotPos !== 'GK');
-        if (vic) { vic.u = u; vic.v = v; this.giveBall(vic, Math.round(2 * TS)); }
+        if (vic) { this.snap(vic, u, v); this.giveBall(vic, Math.round(2 * TS)); }
         else this.kickoff(vt.side);
       }
     }, direct ? this.buildSetPiece('free_kick', vt, u, v, this.taker(vt, 'free_kick', 'freeKicks')) : undefined);
+    // indirekt: Gefoulter bleibt am Tatort und führt dort aus
+    if (!direct && victim.onPitch) this.restartRun = { p: victim, u, v };
   }
 
   private book(p: LivePlayer): void {
@@ -1996,7 +2016,7 @@ export class MatchEngine {
           t.stats.offsides++;
           this.log({ type: 'offside', side: t.side, playerId: recv.input.id, text: `Abseits – ${recv.input.name}` });
           const dt = this.teams[OTHER[t.side]];
-          this.stoppage(sec(2.5), () => {
+          this.stoppage(sec(STOP.offside), () => {
             const dp = [...this.onPitch(dt.side)].filter((p) => p.slotPos !== 'GK').sort((a, b) => a.u - b.u)[0];
             if (dp) this.giveBall(dp, Math.round(6 * TS)); else this.kickoff(dt.side);
           });
@@ -2031,10 +2051,14 @@ export class MatchEngine {
         // Fehlpass: Seitenaus oder abgefangen
         if (toV < 2 || toV > W - 2 || this.rng.next() < 0.12) {
           const dt = this.teams[OTHER[t.side]];
-          this.stoppage(sec(2), () => {
-            const near = this.nearestToPoint(dt.side, L - toU, W - toV);
-            if (near) { near.u = clamp(L - toU, 3, L - 3); near.v = clamp(W - toV, 0.5, W - 0.5); this.giveBall(near, Math.round(6 * TS)); } else this.kickoff(dt.side);
+          // Einwerfer: nächster Spieler läuft schon während der Unterbrechung an die Seitenlinie
+          const near = this.nearestToPoint(dt.side, L - toU, W - toV);
+          const iu = clamp(L - toU, 3, L - 3), iv = clamp(W - toV, 0.5, W - 0.5);
+          this.stoppage(sec(STOP.throwIn), () => {
+            const thrower = near?.onPitch ? near : this.nearestToPoint(dt.side, L - toU, W - toV);
+            if (thrower) { this.snap(thrower, iu, iv); this.giveBall(thrower, Math.round(6 * TS)); } else this.kickoff(dt.side);
           });
+          if (near) this.restartRun = { p: near, u: iu, v: iv };
           return;
         }
         const interceptor = this.nearestToPoint(OTHER[t.side], L - (fromU + toU) / 2 - (toU - fromU) * 0.25, W - (fromV + toV) / 2);
@@ -2149,7 +2173,7 @@ export class MatchEngine {
         if (r2 < 0.32) { this.touch(gk, 'parry'); this.corner(t); return; }
         // Abpraller ins Feld (statt Festhalten): Kampf um den zweiten Ball – Ecken bleiben unverändert
         if (r2 < PARRY_LOOSE && gk) { this.touch(gk, 'parry'); this.parryLoose(gk, t, dt, tu, tv); return; }
-        if (gk) { this.touch(gk, 'save'); this.giveBall(gk, sec(4)); return; }
+        if (gk) { this.touch(gk, 'save'); this.giveBall(gk, sec(STOP.keeperHold)); return; }
         this.stoppage(sec(2), () => this.kickoff(dt.side));
         return;
       }
@@ -2242,7 +2266,17 @@ export class MatchEngine {
     const [, outV] = this.ballFor(t.side);
     const cornerTaker = this.taker(t, 'corner', 'corners');
     const sp = this.buildSetPiece('corner', t, L - 0.5, outV, cornerTaker);
-    this.stoppage(sec(3.5), () => {
+    // Strafraumbesetzung (Kopfballspieler, Bewacher, Raumdeckung, Absicherung) steht beim Schnitt auf die Eckfahne schon:
+    // die reale Wartezeit wird übersprungen; vorher lief der Kopfballspieler oft nicht rechtzeitig hin und sprang beim
+    // Kopfball bis zu 40 m (Abblende mitten in der Chance). Schütze läuft weiterhin selbst zur Fahne (3D-Inszenierung).
+    const placeBox = () => {
+      for (const [p] of sp.targets) {
+        if (p === cornerTaker || !p.onPitch) continue;
+        const tg = this.setPieceTarget(p, sp);
+        if (tg) this.snap(p, tg[0], tg[1]);
+      }
+    };
+    this.stoppage(sec(STOP.corner), () => {
       const taker = cornerTaker.onPitch ? cornerTaker : this.taker(t, 'corner', 'corners');
       void this.rng.next(); // Zufallsfolge wie bisher (früher: Wahl der Eckfahne)
       this.snap(taker, L - 0.5, sp.v);
@@ -2274,7 +2308,9 @@ export class MatchEngine {
       if (header && this.rng.next() < pWin) {
         const hu = routine === 'penalty_spot' ? L - 11 : L - 6 - this.rng.next() * 3;
         const hv = routine === 'near_post' ? GOAL_V + (taker.v < 10 ? -2.5 : 2.5) : routine === 'far_post' ? GOAL_V + (taker.v < 10 ? 3 : -3) : GOAL_V;
+        this.flightRun = { p: header, u: hu, v: hv };
         kick(hu, hv, 7, () => {
+          this.flightRun = null;
           this.snap(header, hu, hv);
           this.lastPasser = { id: taker.input.id, tick: this.tick };
           this.setBallFrom(t.side, header.u, header.v);
@@ -2287,6 +2323,7 @@ export class MatchEngine {
         else this.kickoff(dt.side);
       }
     }, sp);
+    placeBox();
   }
 
   private directFreeKick(t: TeamState, u: number, v: number): void {

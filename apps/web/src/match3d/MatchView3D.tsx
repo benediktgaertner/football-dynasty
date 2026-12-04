@@ -1,6 +1,8 @@
 /**
  * 3D-Fernsehansicht der Live-Partie: gleicher Bildstrom wie die 2D-Ansicht (Server autoritativ),
- * Darstellung einige Ticks verzögert (Ausholbewegungen vor Ballkontakten), erhöhte seitliche TV-Kamera.
+ * Darstellung einige Ticks verzögert (Ausholbewegungen vor Ballkontakten), erhöhte seitliche TV-Kamera (tvCamera.ts).
+ * Durchgehend 3D: keine Abblenden – einzeln versetzte Spieler laufen sichtbar an ihren Platz, der Ball wird an den
+ * Ausführungsort gebracht, Neuaufstellungen (Anstoß, Ecke) sind harte Schnitte wie in der TV-Regie.
  * Wird für echte Partien (MatchClient) und vorbereitete Szenarien (gleiches Snapshot-Format) genutzt.
  */
 import { useEffect, useRef, useState } from 'react';
@@ -17,6 +19,7 @@ import { buildPlayer } from './playerModel';
 import { fanSetup } from './crowd';
 import { buildStadium, PL, PW } from './stadium';
 import { LEAD_TICKS, RenderClock, Timeline, type FrameSource } from './timeline';
+import { TvCamera, type TvInput } from './tvCamera';
 
 export interface View3DStats {
   fps: number; tick: number; players: number; drawCalls: number; triangles: number; lead: number; tps: number;
@@ -24,7 +27,10 @@ export interface View3DStats {
   cuts: number; ballCuts: number;
   /** übersetzte Shaderprogramme (alle schon in der Vorladezeit, siehe idle) */
   programs?: number;
+  /** Bildschärfe: Renderauflösung (Pixel), Größe der Zeichenfläche (CSS-Pixel), Pixelfaktor, Gerätepixelfaktor */
+  buffer?: [number, number]; css?: [number, number]; pixelRatio?: number; dpr?: number;
 }
+export interface View3DShown { tick: number; minute: number; phase: string; score: [number, number] }
 export interface View3DHandle {
   /** aktuell gezeigter Tick (für Ton und Anzeigen im Gleichlauf mit dem Bild) */
   tick: number;
@@ -38,7 +44,9 @@ export interface View3DHandle {
   /** Prüfstand: Einlauf-Schwenk an dieser Stelle (0…1) zeigen (null = nach Uhr) */
   panAt: number | null;
   /** Prüfstand: Zustand des letzten Bildes (Ball, Kamera, Abblendung) */
-  probe: { ball: [number, number, number]; mode: string; cam: [number, number, number]; fade: number; latest: number; pan: number };
+  probe: { ball: [number, number, number]; mode: string; cam: [number, number, number]; fade: number; latest: number; pan: number;
+    /** größte Spielerbewegung seit dem letzten Bild (m) und Szenenwechsel in diesem Bild */
+    step?: number; stepId?: string | null; cut?: 'big' | 'small' | null };
   /** Prüfstand: Zuschauer (Auslastung, Gästeblock, Choreo) */
   crowd: import('./crowd').CrowdStats;
 }
@@ -53,8 +61,8 @@ export interface MatchView3DProps {
   slow?: number;
   /** Kamera: 'tv' (Standard), 'high' (Übersicht), 'behind' (hinter dem Tor) */
   camera?: 'tv' | 'high' | 'behind' | 'close';
-  /** Bildaufruf je Frame mit dem gezeigten Tick */
-  onFrame?: (tick: number) => void;
+  /** Bildaufruf je Frame mit dem gezeigten Tick (und Spielstand/Minute des gezeigten Bildes) */
+  onFrame?: (tick: number, shown?: View3DShown) => void;
   handle?: { current: View3DHandle | null };
   className?: string;
   /** Ereignisprotokoll (Ton und Einblendungen im Takt des gezeigten Bildes) */
@@ -77,7 +85,6 @@ const smooth = (x: number) => { const t = Math.max(0, Math.min(1, x)); return t 
 
 export function MatchView3D({ source, teams, homeColor, awayColor, stadium, slow = 1, camera = 'tv', onFrame, handle, className, events, sound = null, onEvent, onError, walkout = null, idle = false }: MatchView3DProps) {
   const wrap = useRef<HTMLDivElement>(null);
-  const fade = useRef<HTMLDivElement>(null);
   const [err, setErr] = useState<string | null>(null);
   const [ready, setReady] = useState(false);
   const live = useRef({ slow, camera, onFrame, events, sound, onEvent, onError, walkout, idle });
@@ -96,8 +103,14 @@ export function MatchView3D({ source, teams, homeColor, awayColor, stadium, slow
       live.current.onError?.();
       return;
     }
-    const dprCap = /iPad|iPhone|Macintosh/.test(navigator.userAgent) && 'ontouchend' in document ? 1.5 : 2;
-    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, dprCap));
+    // Schärfe: Retina voll (2×), auf 1×-Bildschirmen 1,5-fach überabgetastet (feinere Linien, Netz, Spieler);
+    // fällt die Bildrate dauerhaft unter 45 Bilder/s, stufenweise zurück (nie unter 1). `?pr=` setzt den Faktor fest.
+    const touch = /iPad|iPhone|Macintosh/.test(navigator.userAgent) && 'ontouchend' in document;
+    const dpr = window.devicePixelRatio || 1;
+    const prParam = Number(new URLSearchParams(window.location.search).get('pr'));
+    const prFixed = prParam > 0 ? Math.min(3, Math.max(0.5, prParam)) : null;
+    let pixelRatio = prFixed ?? Math.min(2, Math.max(dpr, 1.5));
+    renderer.setPixelRatio(pixelRatio);
     renderer.shadowMap.enabled = true;
     renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     renderer.outputColorSpace = THREE.SRGBColorSpace;
@@ -116,9 +129,17 @@ export function MatchView3D({ source, teams, homeColor, awayColor, stadium, slow
       fans: fanSetup(stadium, teams, awayColor),
       reduced: window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ?? false,
     });
+    // Schatten feiner auf dem Desktop; Texturen (Netz, Banden, Zuschauer) unter flachem Blickwinkel scharf filtern
+    if (!touch) stad.sun.shadow.mapSize.set(4096, 4096);
+    const aniso = Math.min(8, renderer.capabilities.getMaxAnisotropy());
+    const sharpen = (root: THREE.Object3D) => root.traverse((o) => {
+      const m = (o as THREE.Mesh).material;
+      for (const mm of Array.isArray(m) ? m : m ? [m] : []) for (const v of Object.values(mm)) if (v instanceof THREE.Texture && v.anisotropy < aniso) { v.anisotropy = aniso; v.needsUpdate = true; }
+    });
+    sharpen(scene);
     const tl = new Timeline(source);
     const clock = new RenderClock();
-    const stats: View3DStats = { fps: 0, tick: 0, players: 0, drawCalls: 0, triangles: 0, lead: LEAD_TICKS, tps: 10, cuts: 0, ballCuts: 0 };
+    const stats: View3DStats = { fps: 0, tick: 0, players: 0, drawCalls: 0, triangles: 0, lead: LEAD_TICKS, tps: 10, cuts: 0, ballCuts: 0, pixelRatio, dpr };
     const h: View3DHandle = { tick: 0, stats, freeze: null, closeUp: null, now: null, panAt: null, probe: { ball: [0, 0, 0], mode: '', cam: [0, 0, 0], fade: 0, latest: 0, pan: -1 }, crowd: stad.crowd.stats };
     if (handle) handle.current = h;
     (window as unknown as { __m3dMatch?: View3DHandle }).__m3dMatch = h;
@@ -147,6 +168,7 @@ export function MatchView3D({ source, teams, homeColor, awayColor, stadium, slow
         const type = appearanceFor(id);
         const inst = buildPlayer(assets, type, r.keeper ? gk[r.side] : kits[r.side], { keeper: r.keeper, number: r.shirt, gloves: r.keeper ? '#e9eef2' : undefined });
         scene.add(inst.root);
+        sharpen(inst.root);
         director.add(id, r.side, r.keeper, inst, type.height);
       }
     };
@@ -156,6 +178,8 @@ export function MatchView3D({ source, teams, homeColor, awayColor, stadium, slow
       renderer.setSize(w, hh, false);
       cam.aspect = w / hh;
       cam.updateProjectionMatrix();
+      const b = renderer.getDrawingBufferSize(new THREE.Vector2());
+      stats.buffer = [b.x, b.y]; stats.css = [w, hh]; stats.pixelRatio = pixelRatio;
     };
     resize();
     const ro = new ResizeObserver(resize);
@@ -207,7 +231,9 @@ export function MatchView3D({ source, teams, homeColor, awayColor, stadium, slow
       return panFov[i]! + (panFov[i + 1]! - panFov[i]!) * smooth(f);
     };
 
-    // TV-Kamera: Haupttribüne (Seite y = 68), erhöht, schwenkt mit dem Spielgeschehen
+    // TV-Kamera: Haupttribüne (Seite y = 68), erhöht, schwenkt und zoomt mit dem Spielgeschehen (tvCamera.ts)
+    const tv = new TvCamera();
+    const tvIn: TvInput = { ball: [PL / 2, PW / 2, 0], possession: null, live: false, flight: null, shot: null, focus: null, T: 0 };
     const camState = { x: 0, z: 0, zoom: 1 };
     const camPos = new THREE.Vector3(), camLook = new THREE.Vector3(), cPos = new THREE.Vector3(), cLook = new THREE.Vector3(), cornerBall = new THREE.Vector3();
     const updateCamera = (bx: number, by: number, dt: number, T = -1) => {
@@ -242,9 +268,21 @@ export function MatchView3D({ source, teams, homeColor, awayColor, stadium, slow
         cam.fov = 34;
         cam.lookAt(side * (PL / 2 - 18), 0, camState.z);
       } else {
-        camPos.set(camState.x * 0.9, 19, PW / 2 + 30);
-        camLook.set(camState.x, 0, camState.z + 2);
-        let fov = 26 / camState.zoom;
+        const fr = T >= 0 ? tl.frameAt(T) : null;
+        tvIn.ball = ball && T >= 0 ? ball.state.p : [bx, by, 0];
+        tvIn.possession = fr?.s.possession ?? null;
+        tvIn.live = !!fr && (fr.s.phase === 'first' || fr.s.phase === 'second') && !fr.s.setPiece;
+        tvIn.T = T;
+        tvIn.flight = T >= 0 ? tl.flightAt(T) : null;
+        // Torschuss (läuft, beginnt gleich oder endete gerade): Schütze, Ballweg und Tor im Bild
+        const sf = T >= 0 ? [tvIn.flight, tl.nextFlightAfter(T, 6), tl.lastFlightBefore(T, 14)].find((f) => f?.kind === 'shot') : null;
+        tvIn.shot = sf ? { from: sf.from, goalX: sf.to[0] > PL / 2 ? PL : 0 } : null;
+        // Torjubel: Torschütze im Bild, etwas enger
+        tvIn.focus = cel && scorer ? { x: bx, y: by, span: 34 - 8 * cel.w } : null;
+        const pose = tv.update(tvIn, dt, cam.aspect);
+        camPos.set(pose.pos[0], pose.pos[1], pose.pos[2]);
+        camLook.set(pose.look[0], pose.look[1], pose.look[2]);
+        let fov = pose.fov;
         // Ecke: Regiekamera schräg hinter der Eckfahne (Fahne, Ball, Schütze, Strafraum), nach dem Schuss zurück
         const cs = director && T >= 0 ? director.staging.cornerShot(T) : null;
         if (cs && cs.w > 0) {
@@ -271,12 +309,12 @@ export function MatchView3D({ source, teams, homeColor, awayColor, stadium, slow
 
     const clockNow = () => (h.now ? h.now() : performance.now());
     let lastNow = clockNow();
-    let lastScene = -1, fadeUntil = 0;
+    const shownInfo: View3DShown = { tick: 0, minute: 0, phase: 'pre', score: [0, 0] };
     let lastScore: [number, number] | null = null;
     let precompiled = false;
     const warm = new Set<THREE.Texture>();
     let warmDrawn = false;
-    let fpsAcc = 0, fpsN = 0, fpsT = lastNow;
+    let fpsAcc = 0, fpsN = 0, fpsT = lastNow, slowSecs = 0;
     const loop = () => {
       if (disposed) return;
       raf = requestAnimationFrame(loop);
@@ -327,23 +365,18 @@ export function MatchView3D({ source, teams, homeColor, awayColor, stadium, slow
         director.update(T);
         // TV-Kamera (weit weg): Ball etwas größer darstellen, Nahkamera in Originalgröße
         ball.visualScale = h.closeUp || live.current.camera === 'close' ? 1 : 1.35;
+        // Neuaufstellung (Anstoß, Halbzeit) und Ecke (Eckfahnen-Kamera, im Director): harter Schnitt ohne Abblende –
+        // Ball und Kamera sofort am neuen Ort. Einzeln versetzte Spieler laufen sichtbar hin (Director), ein versetzter
+        // Ball wird hingebracht (BallModel).
+        const big = director.cut === 'big';
+        ball.cut = big;
         const bs = ball.update(T, dt);
-        // Schnitt (Neuaufstellung, Ball versetzt): kurze Abblende wie in der TV-Regie
-        const sc = tl.frameAt(T)?.scene ?? 0;
-        // kleine Szenenwechsel (z. B. Freistoß am Tatort) ohne Abblende
-        // Ball nicht mitzählen: ein sichtbarer Ballsprung meldet ball.jumped (nach dem Ausball fliegt er noch weiter)
-        const cut = sc !== lastScene && lastScene >= 0 && tl.sceneJump(T, (id) => director!.staging.staged(id, T), false) > 2.5;
-        // Ecke: Schnitt auf die Eckfahnen-Kamera, sobald der Ball an der Fahne liegt
-        const cornerCut = director.staging.cornerLive(T, bs.p);
-        if (cut || ball.jumped || cornerCut) {
-          if (now > fadeUntil) { if (cut) stats.cuts++; else stats.ballCuts++; }
-          fadeUntil = now + 380;
-        }
-        lastScene = sc;
-        const fadeOp = Math.max(0, Math.min(1, (fadeUntil - now) / 380)) ** 0.7;
-        if (fade.current) fade.current.style.opacity = String(fadeOp);
+        if (big) { stats.cuts++; tv.reset(); }
+        else if (ball.jumped) stats.ballCuts++;
         const pr = h.probe;
-        pr.ball[0] = bs.p[0]; pr.ball[1] = bs.p[1]; pr.ball[2] = bs.p[2]; pr.mode = bs.mode; pr.fade = fadeOp; pr.latest = tl.lastTick;
+        pr.ball[0] = bs.p[0]; pr.ball[1] = bs.p[1]; pr.ball[2] = bs.p[2]; pr.mode = bs.mode; pr.fade = 0; pr.latest = tl.lastTick;
+        // Bild ohne Zeitfortschritt (Aufnahme-Takt rendert doppelt): Messwerte des letzten Fortschritts behalten
+        if (T !== h.tick) { pr.step = director.stepMax; pr.stepId = director.stepId; pr.cut = director.cut; }
         updateCamera(bs.p[0], bs.p[1], dt, T);
         h.tick = T;
         // Ton und Ereignisse im Takt des gezeigten Bildes (nicht des neuesten Serverbildes)
@@ -355,7 +388,8 @@ export function MatchView3D({ source, teams, homeColor, awayColor, stadium, slow
           feed({ tick: T, minute: fr.s.minute, score: fr.s.score, ball: bs.p, ballKind: fr.s.ballKind ?? null, carrier: fr.s.carrier ?? null, players: feedPlayers },
             ev(), live.current.sound, live.current.onEvent);
         }
-        live.current.onFrame?.(T);
+        if (fr) { shownInfo.tick = T; shownInfo.minute = fr.s.minute; shownInfo.phase = fr.s.phase; shownInfo.score = fr.s.score; }
+        live.current.onFrame?.(T, fr ? shownInfo : undefined);
       } else updateCamera(PL / 2, PW / 2, dt);
       // Zuschauer: Choreo im Einlauf bzw. zu Spielbeginn, Jubel bei Toren (Spielstand des gezeigten Bildes)
       const shown = T >= 0 ? tl.frameAt(T) : null;
@@ -374,6 +408,11 @@ export function MatchView3D({ source, teams, homeColor, awayColor, stadium, slow
       fpsN++; fpsAcc += dt;
       if (now - fpsT > 1000) {
         stats.fps = Math.round(fpsN / ((now - fpsT) / 1000));
+        // Bildrate zu niedrig (2 s in Folge < 45): Renderauflösung um eine Stufe senken
+        if (prFixed === null && !h.now && !document.hidden) {
+          slowSecs = stats.fps < 45 ? slowSecs + 1 : 0;
+          if (slowSecs >= 2 && pixelRatio > 1) { pixelRatio = Math.max(1, pixelRatio - 0.25); renderer.setPixelRatio(pixelRatio); resize(); slowSecs = 0; }
+        }
         fpsN = 0; fpsAcc = 0; fpsT = now;
         stats.drawCalls = renderer.info.render.calls;
         stats.triangles = renderer.info.render.triangles;
@@ -411,7 +450,6 @@ export function MatchView3D({ source, teams, homeColor, awayColor, stadium, slow
 
   return (
     <div ref={wrap} className={className} style={{ position: 'relative', width: '100%', height: '100%', background: '#0c1410', overflow: 'hidden', borderRadius: 12 }}>
-      <div ref={fade} style={{ position: 'absolute', inset: 0, background: '#000', opacity: 0, pointerEvents: 'none' }} />
       {!ready && !err && <div style={{ position: 'absolute', inset: 0, display: 'grid', placeItems: 'center', color: '#e8e2cf', fontSize: 14 }}>3D-Stadion wird geladen …</div>}
       {err && <div style={{ position: 'absolute', inset: 0, display: 'grid', placeItems: 'center', color: '#f3b0a0', fontSize: 14 }}>{err}</div>}
     </div>

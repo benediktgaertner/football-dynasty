@@ -226,8 +226,8 @@ describe('Match-Server (echte WebSocket-Clients)', () => {
 
     // Gast trennt Verbindung ⇒ Automatik, verbindet sich wieder ⇒ Zustand kommt mit init
     away.ws.close();
-    // länger als die Karenzzeit (20 s / Testgeschwindigkeit 40 = 500 ms) ⇒ Automatik übernimmt
-    await new Promise((r) => setTimeout(r, 800));
+    // länger als Karenzzeit (20 s / Testgeschwindigkeit 40 = 500 ms) plus Prüftakt der Automatik (500 ms) ⇒ Automatik übernimmt sicher
+    await new Promise((r) => setTimeout(r, 1200));
     const away2 = await connect('token-away-xxxx', 'f1');
     const re = await away2.wait((m) => m.t === 'init');
     expect(re.status).toBe('running');

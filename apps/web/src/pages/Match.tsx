@@ -4,7 +4,7 @@ import { competitionTheme, type CompetitionRef } from '../lib/theme';
 import { Link, useParams } from 'react-router-dom';
 import { Button, Card, ErrorBanner, Pill, Shell, Spinner } from '../components/ui';
 import { WALKOUT_MS } from '../components/match/MatchPitch';
-import { MatchStage } from '../components/match/MatchStage';
+import { MatchStage, type ShownState } from '../components/match/MatchStage';
 import { fanApi } from '../lib/fanApi';
 import { prefs } from '../lib/stadiumSound';
 import { CHANNELS, mixer, type Track } from '../lib/audioMixer';
@@ -50,6 +50,8 @@ export function Match() {
   // 2D: Einblendungen beim Eintreffen; 3D: wenn das (leicht verzögerte) Bild das Ereignis erreicht
   const [is3d, setIs3d] = useState(true);
   const { banner, push: pushBanner } = useBanner(state?.events ?? [], state?.teams ?? null, !is3d);
+  // 3D: Anzeigetafel und Ticker zeigen den Stand des gezeigten Bildes (Server ist ~0,8 s voraus)
+  const [shown, setShown] = useState<ShownState | null>(null);
   // Hymne überspringen wird beim Match-Server abgestimmt: KI-Partie sofort, Multiplayer nur gemeinsam
   const [voted, setVoted] = useState(false);
   const skipWalkout = useCallback(() => { if (!client) return; setVoted(true); client.skipWalkout(); }, [client]);
@@ -100,16 +102,18 @@ export function Match() {
     return r.ok;
   };
   const activeProfile = mySide ? snap.activeProfile[mySide === 'home' ? 0 : 1] : null;
+  // Gleichlauf mit dem 3D-Bild während der Partie (vor dem Anpfiff und nach dem Abpfiff gilt der Serverstand)
+  const sync = is3d && shown && (status === 'running' || status === 'halftime') ? shown : null;
 
   return (
     <Shell right={<><Link to={`/w/${worldId}/spieltag`} className="display rounded-xl px-3 py-2 text-lg font-semibold uppercase text-cream-dim hover:bg-olive-800 hover:text-cream">Spieltag</Link><Link to={`/w/${worldId}/team`} className="display rounded-xl px-3 py-2 text-lg font-semibold uppercase text-cream-dim hover:bg-olive-800 hover:text-cream">Team</Link></>}>
-      <Scoreboard teams={teams} homeColor={homeColor} awayColor={awayColor} score={snap.score} minute={snap.minute} phase={snap.phase} status={status} connection={state.connection} role={role} competition={state.stadium?.competition ?? null} />
+      <Scoreboard teams={teams} homeColor={homeColor} awayColor={awayColor} score={sync ? sync.score : snap.score} minute={sync ? sync.minute : snap.minute} phase={sync ? sync.phase as typeof snap.phase : snap.phase} status={status} connection={state.connection} role={role} competition={state.stadium?.competition ?? null} />
       <ConnectionBanner state={state} client={client} />
 
       <div className="mt-2 grid gap-2 lg:grid-cols-[minmax(0,1fr)_228px] xl:grid-cols-[minmax(0,1fr)_250px]">
         <div className="relative">
           <MatchStage client={client} state={state} teams={teams} homeColor={homeColor} awayColor={awayColor} sound={sound.on ? sound.sound : null} mySide={mySide}
-            onEvent3d={pushBanner} on3dChange={setIs3d} />
+            onEvent3d={pushBanner} on3dChange={setIs3d} onShown={setShown} />
           {banner && banner.big && (
             <div key={banner.key} className="fd-banner pointer-events-none absolute left-1/2 top-[40%] text-center">
               <div className="rounded-2xl px-8 py-4 shadow-2xl" style={{ background: banner.color, color: readableTextColor(banner.color) }}>
@@ -125,8 +129,9 @@ export function Match() {
           )}
           <SkipBadge skip={state.skip} />
           {status === 'halftime' && (
-            <div className="pointer-events-none absolute inset-0 grid place-items-center rounded-xl bg-ink/45">
-              <div className="display rounded-2xl bg-ink/80 px-8 py-4 text-4xl font-extrabold uppercase tracking-wide">Halbzeit · {snap.score[0]}:{snap.score[1]}</div>
+            // Einblendung statt Abdunkeln: das Stadion bleibt in der Pause sichtbar
+            <div data-testid="halftime-overlay" className="fd-toast pointer-events-none absolute left-1/2 top-3 -translate-x-1/2 rounded-2xl bg-ink/85 px-6 py-2 shadow-lg">
+              <div className="display text-2xl font-extrabold uppercase tracking-wide">Halbzeit · {snap.score[0]}:{snap.score[1]}</div>
             </div>
           )}
           {status === 'waiting' && state.walkoutEndsAt && (
@@ -169,7 +174,7 @@ export function Match() {
           {awayColor.toLowerCase() !== teams.away.color.toLowerCase() && <p className="mt-2 text-xs text-amber-200">Farbkonflikt der Trikots – die Gäste werden zur besseren Unterscheidung in einer Ersatzfarbe gezeigt.</p>}
           {view?.autopilot && mySide && <p className="mt-2 text-sm text-cream-dim">Automatik aktiv (E4) – sobald du verbunden bist, übernimmst du wieder.</p>}
         </div>
-        <Ticker events={events} teams={teams} homeColor={homeColor} awayColor={awayColor} />
+        <Ticker events={sync ? events.slice(0, sync.events) : events} teams={teams} homeColor={homeColor} awayColor={awayColor} />
       </div>
 
       {panel && mySide && view && (

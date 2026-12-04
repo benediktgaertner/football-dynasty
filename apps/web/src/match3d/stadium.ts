@@ -37,8 +37,9 @@ const MOW_CODE = { cross: 0, length: 1, check: 2 } as const;
 
 function grassMaterial(weather: string | null | undefined, d: ResolvedDesign): THREE.MeshStandardMaterial {
   const dark = weather === 'rain' || weather === 'heavy_rain' ? 0.82 : 1;
-  const mat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.92, metalness: 0 });
-  const g1 = new THREE.Color(d.grass), g2 = g1.clone().multiplyScalar(0.85);
+  // matt (kein Glanz unter flachem TV-Blickwinkel, der den Rasen ausbleicht)
+  const mat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 1, metalness: 0 });
+  const g1 = new THREE.Color(d.grass), g2 = g1.clone().multiplyScalar(0.84);
   mat.onBeforeCompile = (sh) => {
     sh.uniforms.uDark = { value: dark };
     sh.uniforms.uG1 = { value: g1 };
@@ -57,11 +58,15 @@ float fdN(vec2 p){ vec2 i = floor(p), f = fract(p); f = f*f*(3.0-2.0*f);
   return mix(mix(fdH(i), fdH(i+vec2(1,0)), f.x), mix(fdH(i+vec2(0,1)), fdH(i+vec2(1,1)), f.x), f.y); }`)
       .replace('#include <color_fragment>', `#include <color_fragment>
 {
-  // Mähmuster: quer zur Spielrichtung (5,25 m), längs (12 Bahnen) oder Schachbrett; feines Rauschen, Abrieb im Torraum
-  float sx = mod(floor((vWp.x + 52.5) / 5.25), 2.0);
-  float sz = mod(floor((vWp.z + 34.0) / 5.6667), 2.0);
-  float stripe = uMow < 0.5 ? sx : uMow < 1.5 ? sz : mod(sx + sz, 2.0);
-  float n = fdN(vWp.xz * 0.9) * 0.6 + fdN(vWp.xz * 4.0) * 0.4;
+  // Mähmuster: quer zur Spielrichtung (5,25 m), längs (12 Bahnen) oder Schachbrett; feines Rauschen, Abrieb im Torraum.
+  // Kanten geglättet (Breite = Pixelgröße), feines Rauschen mit der Entfernung ausgeblendet: kein Flimmern in Bewegung
+  float fx = (vWp.x + 52.5) / 5.25, fz = (vWp.z + 34.0) / 5.6667;
+  float tx = abs(fract(fx * 0.5) * 2.0 - 1.0), tz = abs(fract(fz * 0.5) * 2.0 - 1.0);
+  float wx = max(fwidth(fx), 1e-4), wz = max(fwidth(fz), 1e-4);
+  float sx = smoothstep(0.5 - wx, 0.5 + wx, tx), sz = smoothstep(0.5 - wz, 0.5 + wz, tz);
+  float stripe = uMow < 0.5 ? sx : uMow < 1.5 ? sz : sx + sz - 2.0 * sx * sz;
+  float px = length(fwidth(vWp.xz));
+  float n = fdN(vWp.xz * 0.9) * 0.6 + mix(fdN(vWp.xz * 4.0), 0.5, clamp(px * 6.0 - 0.3, 0.0, 1.0)) * 0.4;
   vec3 g = mix(uG1, uG2, stripe) * (0.9 + 0.2 * n);
   float wear = smoothstep(9.0, 2.0, abs(abs(vWp.x) - 50.0)) * smoothstep(9.0, 3.0, abs(vWp.z)) * 0.35;
   g = mix(g, vec3(0.30, 0.27, 0.17), wear * fdN(vWp.xz * 2.0));
@@ -70,7 +75,7 @@ float fdN(vec2 p){ vec2 i = floor(p), f = fract(p); f = f*f*(3.0-2.0*f);
   diffuseColor.rgb = g * uDark;
 }`);
   };
-  mat.customProgramCacheKey = () => 'fd-grass-v2';
+  mat.customProgramCacheKey = () => 'fd-grass-v3';
   return mat;
 }
 
@@ -438,15 +443,17 @@ export function buildStadium(scene: THREE.Scene, o: StadiumOptions): Stadium {
   const apron = new THREE.Mesh(new THREE.PlaneGeometry(PL + ext, PW + ext), new THREE.MeshStandardMaterial({ color: 0x3a4044, roughness: 1 }));
   apron.rotation.x = -Math.PI / 2; apron.position.y = -0.02; group.add(apron);
 
-  // Licht: Himmel/Boden, Hauptlicht mit Schatten, leichtes Gegenlicht
-  const hemi = new THREE.HemisphereLight(0xdfe9f5, 0x3a4a2a, o.weather === 'sunny' ? 1.1 : 0.95);
+  // Licht: Himmel/Boden, Hauptlicht mit Schatten, leichtes Gegenlicht. Die Sonne steht schräg hinter der
+  // Fernsehkamera (links, ~45° hoch): Spieler von vorn beleuchtet und gut erkennbar, Schatten fallen sichtbar zur
+  // Gegengerade – das gibt Rasen und Spielern Tiefe. Etwas weniger Himmelslicht für mehr Kontrast.
+  const hemi = new THREE.HemisphereLight(0xdfe9f5, 0x2f3d22, o.weather === 'sunny' ? 0.95 : 0.85);
   group.add(hemi);
-  const sun = new THREE.DirectionalLight(0xffffff, o.weather === 'sunny' ? 2.6 : o.weather === 'fog' ? 1.2 : 1.8);
-  sun.position.set(-40, 75, 30);
+  const sun = new THREE.DirectionalLight(0xfff6e8, o.weather === 'sunny' ? 2.8 : o.weather === 'fog' ? 1.3 : 2.0);
+  sun.position.set(-48, 62, 46);
   sun.castShadow = true;
   sun.shadow.mapSize.set(2048, 2048);
   const sc = sun.shadow.camera as THREE.OrthographicCamera;
-  sc.left = -62; sc.right = 62; sc.top = 44; sc.bottom = -44; sc.near = 20; sc.far = 180;
+  sc.left = -72; sc.right = 72; sc.top = 56; sc.bottom = -56; sc.near = 20; sc.far = 200;
   sun.shadow.bias = -0.0004;
   sun.shadow.normalBias = 0.02;
   group.add(sun, sun.target);
@@ -455,7 +462,8 @@ export function buildStadium(scene: THREE.Scene, o: StadiumOptions): Stadium {
   group.add(fillLight);
   scene.add(group);
   scene.background = new THREE.Color(o.weather === 'fog' ? 0x8c949a : o.weather === 'sunny' ? 0x88b4e0 : 0x6f8396);
-  scene.fog = o.weather === 'fog' ? new THREE.Fog(0x8c949a, 40, 160) : null;
+  // leichte Luftperspektive: entfernte Tribünen minimal dunstig (Tiefe), Spielfeld unverändert
+  scene.fog = o.weather === 'fog' ? new THREE.Fog(0x8c949a, 40, 160) : new THREE.Fog((scene.background as THREE.Color).getHex(), 150, 520);
 
   return {
     group, sun, design: d, layout, crowd,

@@ -186,6 +186,13 @@ export class BallModel {
 
   /** wurde der Ball im letzten Bild versetzt (Neustart, Schnitt)? */
   jumped = false;
+  /** Schnitt in diesem Bild (Neuaufstellung): Ball ohne Überleitung an den neuen Ort */
+  cut = false;
+  /**
+   * Ball wird an den Ausführungsort gebracht (zugeworfen statt Sprung): flacher Bogen vom zuletzt gezeigten Ort,
+   * Dauer nach Entfernung (0,35…1,1 s). Die Kamera folgt dem gezeigten Ball und damit dem Weg zur nächsten Szene.
+   */
+  private reloc: { from: [number, number, number]; t: number; dur: number; h: number } | null = null;
   private lastT = -1;
 
   update(T: number, dtSec: number): BallState {
@@ -240,7 +247,23 @@ export class BallModel {
       else this.carry = [0, 0, 0];
       this.lastMode = st.mode;
     }
-    if (Math.hypot(p[0] - this.lastP[0], p[1] - this.lastP[1]) > jumpLim) { this.jumped = true; this.carry = [0, 0, 0]; }
+    const jump = Math.hypot(p[0] - this.lastP[0], p[1] - this.lastP[1]);
+    if (this.cut) this.reloc = null;
+    else if (!this.reloc && jump > jumpLim) {
+      this.jumped = true; this.carry = [0, 0, 0];
+      if (dT > 0 && jump < 90) this.reloc = { from: [this.lastP[0], this.lastP[1], this.lastP[2]], t: 0, dur: Math.max(0.35, Math.min(1.1, jump / 18)), h: Math.min(4, 0.6 + jump * 0.08) };
+    }
+    if (this.cut && jump > jumpLim) { this.jumped = true; this.carry = [0, 0, 0]; }
+    const r = this.reloc;
+    if (r) {
+      r.t += Math.max(0, dtSec);
+      if (r.t >= r.dur) this.reloc = null;
+      else {
+        const u = r.t / r.dur, e = ease(u);
+        p[0] = r.from[0] + (p[0] - r.from[0]) * e; p[1] = r.from[1] + (p[1] - r.from[1]) * e;
+        p[2] = r.from[2] + (p[2] - r.from[2]) * e + 4 * r.h * u * (1 - u);
+      }
+    }
     const k = Math.exp(-Math.max(0, dtSec) / 0.09);
     this.carry[0] *= k; this.carry[1] *= k; this.carry[2] *= k;
     p[0] += this.carry[0]; p[1] += this.carry[1]; p[2] = Math.max(BALL_R, p[2] + this.carry[2]);

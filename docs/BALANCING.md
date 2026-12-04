@@ -149,3 +149,33 @@ Kontrolle (gleiche Seeds, alte Engine = Stand vor dem Paket):
 Die Unterschiede liegen im Rauschen der Stichprobe (± 4 Prozentpunkte). Taktikwirkung, Freilaufen und Gegenpressing
 prüft `packages/engine/test/movement.test.ts`.
 
+
+## Update Dezember 2026 (2): kürzere Unterbrechungen, Neustarts ohne Sprünge
+
+Zwei Änderungen in `packages/engine/src/engine.ts` für den flotteren, durchgehend gezeigten 3D-Spielfluss:
+- **Kürzere Unterbrechungen** (`STOP`, Bewegungszeit bis zur Ausführung): Einwurf 2 → 1,5 s, Abstoß 2,5 → 2 s,
+  Freistoß 3 → 2,5 s, Ecke 3,5 → 3 s, Abseits 2,5 → 2 s, Wechsel 2,5 → 2 s, Torwart hält nach Parade 4 → 2,5 s.
+  Jubel nach Toren (6 s) und Elfmeter (4 s) unverändert. Anteil toter Ball 23,7 % → 21,2 %, mittlere Unterbrechung
+  3,07 → 2,68 s (`flow.mts`, 40 Partien). Die Spieldauer bleibt gleich (3600 Ticks); es wird mehr Zeit gespielt.
+- **Neustarts ohne Versetzen**: Einwerfer und Torwart (Abstoß) werden zu Beginn der Unterbrechung bestimmt und laufen
+  an den Ausführungsort; der Gefoulte bleibt beim indirekten Freistoß am Tatort; bei Ecken steht die
+  Strafraumbesetzung schon beim Schnitt auf die Eckfahne, der Kopfballspieler läuft während des Flugs zum Treffpunkt.
+  Die Torwahrscheinlichkeit von Ecken (Formel aus Kopfball- und Eckenwerten) ist unverändert. Mittlere
+  Spielersprünge (2,5–25 m) je Partie 17,4 → 3,5, Kopfball nach Ecke im Mittel 33 m → 2 m.
+- Verworfen: den Neustart bis zu 2,5 s auf den Ausführenden warten zu lassen – kaum weniger Sprünge, aber mehr
+  Totzeit.
+
+Kontrolle (je 240 Partien 72 gegen 72 bzw. 76 gegen 66, gleiche Seeds; Spielverläufe weichen nach der ersten
+Änderung chaotisch ab, Unterschiede von ± 0,1 Toren bzw. ± 4 Prozentpunkten sind Rauschen):
+
+| Kennzahl | vor dem Paket | nur kürzere Unterbrechungen | final |
+|---|---|---|---|
+| Tore je Spiel | 3,14 | 2,96 | 2,88 |
+| xG je Team | 1,51 | 1,52 | 1,47 |
+| Schüsse / aufs Tor je Team | 8,80 / 3,60 | 9,26 / 3,75 | 9,01 / 3,60 |
+| Ecken / Fouls je Team | 1,82 / 4,11 | 1,79 / 4,30 | 1,86 / 4,11 |
+| Heimsieg / Auswärtssieg (gleich stark) | 48 % / 22 % | 45 % / 20 % | 47 % / 28 % |
+| Stark (76) gegen schwach (66): Sieg / Remis | 88 % / 10 % | 86 % / 11 % | 86 % / 11 % |
+
+Der Test „bessere Schützen erzielen mehr Tore“ (`test/ai.test.ts`) lief mit 20 Partien und kippte nach der Änderung
+auf 31 : 33 Tore. Über 200 Partien gemessen ist der Effekt deutlich (355 : 231 Tore); der Test nutzt jetzt 60 Partien.

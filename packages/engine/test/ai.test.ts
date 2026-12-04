@@ -87,12 +87,14 @@ describe('Entscheidungs-KI', () => {
   });
 
   it('Schießen wirkt: bessere Schützen erzielen bei gleichem Team mehr Tore', () => {
+    // 60 Partien: mit 20 lag die Streuung (≈ ±9 Tore) in der Größenordnung des Effekts (≈ +0,7 Tore je Partie);
+    // über 200 Partien gemessen 355 : 231 Tore (Dezember 2026)
     let hi = 0, lo = 0;
-    for (let i = 0; i < 20; i++) {
+    for (let i = 0; i < 60; i++) {
       const base = buildTestTeam(`sh${i % 10}`, 70);
       const { r } = play(`shoot${i}`, shift(base, ['shooting'], 20), shift(base, ['shooting'], -20));
       hi += r.score[0]; lo += r.score[1];
     }
     expect(hi).toBeGreaterThan(lo);
-  }, 60_000); // 40 volle Partien: auf langsamen Rechnern mehr Zeit
+  }, 150_000); // 60 volle Partien: auf langsamen Rechnern mehr Zeit
 });

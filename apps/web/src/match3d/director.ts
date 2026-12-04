@@ -69,7 +69,18 @@ export interface PlayerCtl {
   /** Sprint mit Hysterese: Zustand und weich eingeblendeter Anteil 0…1 */
   sprinting: boolean;
   sprintW: number;
+  /** zuletzt gezeigte Position (Platzkoordinaten, ohne Wurzelweg) */
+  shown: [number, number];
+  /** Aufholweg nach einem Versatz durch den Server (Neustart): Rest-Versatz klingt über dur Ticks ab */
+  catchUp: { d: [number, number]; t0: number; dur: number } | null;
 }
+
+/** Neuaufstellung: ab so vielen versetzten Spielern (> 2,5 m) wird geschnitten statt aufgeholt (Anstoß, Ecke) */
+export const CUT_MOVED = 6;
+/** Aufholtempo (m/s) und -dauer (s) für einzeln versetzte Spieler */
+const CATCH_SPEED = 6, CATCH_MIN = 0.6, CATCH_MAX = 2;
+/** weiter als in CATCH_MAX bei CATCH_SPEED erreichbar (12 m): Schnitt statt unnatürlich schnellem Hinlaufen (Spitze ≈ 1,5 × 6 m/s) */
+export const CATCH_FAR = CATCH_SPEED * CATCH_MAX;
 
 /** Laufschleifen vorwärts, aufsteigend nach Tempo; das natürliche Tempo kommt aus clips.json (Standfuß) */
 const LOOPS_FWD = ['Walk', 'Jog_Forward', 'Run', 'Sprint'] as const;
@@ -114,6 +125,17 @@ export class Director {
   private byFlightEnd = new Map<number, { s: Scheduled; known: number }>();
   private scheduledKeys = new Set<string>();
   private ballAt: [number, number, number] = [PL / 2, PW / 2, 0];
+  private scene = -1;
+  private sceneT = -1;
+  /**
+   * Szenenwechsel im zuletzt ausgewerteten Bild: 'big' = Neuaufstellung (Schnitt), 'small' = einzelne Spieler
+   * versetzt (laufen sichtbar hin), null = kein Wechsel
+   */
+  cut: 'big' | 'small' | null = null;
+  /** Prüfstand: größte Bewegung eines sichtbaren Spielers seit dem letzten Bild (m) – Sprünge erkennen */
+  stepMax = 0;
+  /** Prüfstand: Spieler mit der größten Bewegung (stepMax) */
+  stepId: string | null = null;
 
   constructor(private a: Assets, private tl: Timeline) {
     this.staging = new Staging(tl, (id) => this.players.get(id)?.side ?? null, (id) => this.players.get(id)?.keeper ?? false);
@@ -145,7 +167,7 @@ export class Director {
       id, side, keeper, inst, scale, info, mixer, acts: new Map(), foot: h % 100 < 22 ? 'L' : 'R',
       pos: [PL / 2, PW / 2], vel: [0, 0], speed: 0, yaw: side === 'home' ? Math.PI / 2 : -Math.PI / 2, phase: (h % 997) / 997,
       visible: true, scheduled: [], offset: [0, 0], holding: false, lastT: -1, active: null, activeW: 0,
-      gait: 0, rateS: 0, sprinting: false, sprintW: 0,
+      gait: 0, rateS: 0, sprinting: false, sprintW: 0, shown: [PL / 2, PW / 2], catchUp: null,
     };
     this.players.set(id, ctl);
     return ctl;
@@ -349,15 +371,67 @@ export class Director {
 
   setBall(b: [number, number, number]): void { this.ballAt = b; }
 
+  /**
+   * Szenenwechsel (Server versetzt Spieler beim Neustart): Neuaufstellungen werden geschnitten, einzelne versetzte
+   * Spieler laufen dagegen sichtbar an ihren neuen Platz (kein Abblenden mitten im Spiel).
+   */
+  private sceneChange(T: number, scene: number): void {
+    const forward = this.sceneT >= 0 && T > this.sceneT && T - this.sceneT < 30;
+    const moved: Array<[PlayerCtl, number, number]> = [];
+    const tmp: [number, number] = [0, 0], st: [number, number] = [0, 0];
+    for (const c of this.players.values()) {
+      if (c.lastT < 0) continue;
+      const p = this.tl.playerPos(c.id, T, tmp);
+      if (!p) continue;
+      // Inszenierung läuft über den Wechsel weiter (Eckenschütze): kein Versatz; endet sie hier (Jubel), zählt der Sprung
+      if (this.staging.pos(c.id, T, p, st)) continue;
+      const dx = c.shown[0] - p[0], dy = c.shown[1] - p[1];
+      if (Math.hypot(dx, dy) > 0.6) moved.push([c, dx, dy]);
+    }
+    // Neuaufstellung oder ein Spieler, der zu weit weg steht, um in natürlichem Tempo hinzulaufen ⇒ Schnitt
+    const big = moved.filter(([, dx, dy]) => Math.hypot(dx, dy) > 2.5).length >= CUT_MOVED
+      || moved.some(([, dx, dy]) => Math.hypot(dx, dy) > CATCH_FAR);
+    this.cut = !forward || big ? (moved.length ? 'big' : null) : moved.length ? 'small' : null;
+    for (const c of this.players.values()) c.catchUp = null;
+    if (this.cut === 'small') {
+      for (const [c, dx, dy] of moved) {
+        const d = Math.hypot(dx, dy);
+        const dur = Math.max(CATCH_MIN, Math.min(CATCH_MAX, d / CATCH_SPEED)) / TICK_S;
+        c.catchUp = { d: [dx, dy], t0: T, dur };
+      }
+    }
+    this.scene = scene;
+  }
+
   update(T: number): void {
     const fr = this.tl.frameAt(T);
     const carrier = fr?.s.carrier ?? null;
     const carrierCtl = carrier ? this.players.get(carrier) : null;
+    this.cut = null;
+    this.stepMax = 0;
+    this.stepId = null;
+    const scene = fr?.scene ?? 0;
+    if (scene !== this.scene) this.sceneChange(T, scene);
+    this.sceneT = T;
+    // Ecke wird „scharf“ (Ball liegt an der Fahne; bei einer Neuaufstellung sofort): harter Schnitt auf die
+    // Eckfahnen-Kamera – die Inszenierung startet vor den Positionen, der Schütze steht schon im Schnittbild an der Fahne
+    if (this.staging.cornerLive(T, this.ballAt, this.cut === 'big')) this.cut = 'big';
     for (const c of this.players.values()) {
       const p = this.tl.playerPos(c.id, T, c.pos);
       c.visible = !!p;
       if (!p) continue;
       this.tl.playerVel(c.id, T, c.vel);
+      // Aufholweg: Rest-Versatz abklingen lassen, Tempo daraus (Laufanimation statt Sprung)
+      const cu = c.catchUp;
+      if (cu) {
+        const u = (T - cu.t0) / cu.dur;
+        if (u >= 1 || u < 0) c.catchUp = null;
+        else {
+          const k = 1 - smooth(u), dk = 6 * u * (1 - u) / (cu.dur * TICK_S);
+          p[0] += cu.d[0] * k; p[1] += cu.d[1] * k;
+          c.vel[0] -= cu.d[0] * dk; c.vel[1] -= cu.d[1] * dk;
+        }
+      }
       // Inszenierung (Jubel, Foulopfer): eigene Bahn, Tempo aus der Bahn
       if (this.staging.pos(c.id, T, p, this.stageTmp)) {
         const a0 = this.tl.playerPos(c.id, T - 1, [0, 0]), b0 = this.tl.playerPos(c.id, T + 1, [0, 0]);
@@ -508,6 +582,11 @@ export class Director {
       const root = c.inst.root;
       root.visible = c.visible;
       root.position.set(p[0] + c.offset[0] - PL / 2, 0, p[1] + c.offset[1] - PW / 2);
+      if (dt > 0 && c.visible) {
+        const st = Math.hypot(p[0] - c.shown[0], p[1] - c.shown[1]);
+        if (st > this.stepMax) { this.stepMax = st; this.stepId = c.id; }
+      }
+      c.shown[0] = p[0]; c.shown[1] = p[1];
       root.rotation.y = c.yaw;
       if (this.probe && dt > 0) this.measure(c, dt, T);
     }
