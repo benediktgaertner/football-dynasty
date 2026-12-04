@@ -13,11 +13,14 @@ export interface Touch { tick: number; id: string; kind: TouchKind }
 /** Vorlauf in Ticks: so weit liegt die Darstellung hinter dem neuesten Bild */
 export const LEAD_TICKS = 8;
 /**
- * Erst wenn so viele Ticks fehlen, gilt der Server als pausiert (Halbzeit, Haltezeit vor dem Wiederanstoß, Verbindungs-
- * stocken) und der Vorlauf wird abgebaut. Darunter ist es nur ungleichmäßiger Empfang (Bilder kommen gebündelt, z. B. bei
- * langsamem Gerät): Abbauen und Wiederaufbauen des Vorlaufs ließe die Darstellung abwechselnd springen und stehen.
+ * Erst wenn so lange kein Bild kam, gilt der Server als pausiert (Halbzeit, Haltezeit vor dem Wiederanstoß, Verbindungs-
+ * stocken) und der Vorlauf wird abgebaut (≈ 4 Ticks bei 1×). Darunter ist es nur ungleichmäßiger Empfang (Bilder kommen
+ * gebündelt, z. B. bei langsamem Gerät): Abbauen und Wiederaufbauen des Vorlaufs ließe die Darstellung abwechselnd springen
+ * und stehen. In Millisekunden statt Ticks, damit es bei 4× nicht schon innerhalb eines Renderschritts greift.
  */
-const DRAIN_AFTER = 4;
+const DRAIN_AFTER_MS = 360;
+/** Zeitfenster für die Tempo-Schätzung der Renderuhr */
+const RATE_WINDOW_MS = 1200;
 export const TICK_S = 0.1;
 
 export class Timeline {
@@ -226,28 +229,35 @@ export class RenderClock {
     const f = tl.frames;
     if (!f.length) return this.tick;
     const last = f[f.length - 1]!;
-    // Tempo aus den letzten Bildabständen schätzen (Median, robust gegen Pausen)
-    const rates: number[] = [];
-    for (let i = Math.max(1, f.length - 10); i < f.length; i++) {
+    // Tempo aus den letzten ≈ 1,2 s schätzen: Tickfortschritt ÷ Empfangszeit. Einzelne Abstände taugen nicht, weil Bilder
+    // auf langsamen Geräten gebündelt ankommen (Abstände ≈ 0 ms bzw. ein ganzer Renderschritt für nur 2 Ticks; bei 4× und
+    // 5 Bildern/s schätzte der Median ≈ ¼ des Tempos und die Darstellung fiel zurück). Pausen (≥ 1 s ohne Bild: Halbzeit,
+    // Haltezeit vor dem Wiederanstoß, Verbindungsstocken) und Sprünge zählen nicht.
+    let sk = 0, sdt = 0;
+    for (let i = f.length - 1, n = 0; i > 0 && sdt < RATE_WINDOW_MS && n < 48; i--, n++) {
       const dt = f[i]!.at - f[i - 1]!.at, dk = f[i]!.s.tick - f[i - 1]!.s.tick;
-      if (dt > 5 && dk > 0 && dk <= 4) rates.push(dk / dt);
+      if (dk <= 0 || dk > 4 || dt >= 1000) continue;
+      sk += dk; sdt += dt;
     }
-    if (rates.length >= 3) { rates.sort((a, b) => a - b); this.rate = rates[rates.length >> 1]!; }
-    const missing = Math.max(0, (now - last.at) * this.rate);
-    const ext = Math.min(2, missing);
+    if (sdt >= 150 && sk >= 4) this.rate = sk / sdt;
+    const idle = Math.max(0, now - last.at);
+    const ext = Math.min(2, idle * this.rate);
     // Server pausiert (Halbzeit, Verbindungsstocken): Vorlauf aufbrauchen und bis zum letzten Bild weiterspielen,
     // statt einige Ticks davor stehen zu bleiben (sonst friert z. B. ein Schuss kurz vor der Linie ein)
-    const drain = Math.max(0, missing - DRAIN_AFTER);
+    const drain = Math.max(0, (idle - DRAIN_AFTER_MS) * this.rate);
     const target = last.s.tick + ext - Math.max(0, lead - drain);
     const dt = this.lastNow ? Math.min(250, now - this.lastNow) : 0;
     this.lastNow = now;
     if (this.tick < 0 || Math.abs(target - this.tick) > 90) { this.tick = Math.max(f[0]!.s.tick, target); return this.tick; }
-    const err = target - this.tick;
+    // Abweichung nach dem normalen Schritt dieses Bildes: Bei niedriger Bildrate rückt das Ziel je Bild um viele Ticks vor.
+    // Ohne diesen Abzug würde das als Rückstand gewertet, die Uhr liefe zu schnell und der Vorlauf ginge verloren.
+    const step = dt * this.rate * this.slow;
+    const err = target - (this.tick + step);
     // dahinter: aufholen (bis 3-fach); davor: weich abbremsen (kleine Abweichung ⇒ nur langsamer, nie Stillstand),
     // erst bei großem Vorsprung (nach einer Pause) warten – nie rückwärts springen
     let gain = err >= 0 ? Math.min(3, 1 + err * 0.15) : Math.max(0, 1 + err * 0.2);
     if (this.slow < 0.999) gain = Math.min(gain, 1); // Zeitlupe wirkt voll, aufgeholt wird danach
-    this.tick += dt * this.rate * gain * this.slow;
+    this.tick += step * gain;
     this.tick = Math.min(this.tick, last.s.tick + Math.min(ext, 0.5)); // nicht über das neueste Bild hinaus
     return this.tick;
   }

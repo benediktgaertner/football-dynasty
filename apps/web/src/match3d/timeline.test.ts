@@ -9,16 +9,17 @@ import type { Snapshot } from '../lib/matchClient';
 const snap = (tick: number): Snapshot => ({ tick, minute: 0, clock: 0, score: [0, 0], ball: [tick * 0.1, 34, 0], players: [], possession: 'home', carrier: null } as unknown as Snapshot);
 
 /** Server: 11 Ticks/s, Bild alle 2 Ticks; Client verarbeitet Nachrichten nur zwischen den Bildern (renderMs) */
-function simulate(opts: { renderMs: number; jitterMs: number; pauseAtTick?: number; pauseMs?: number; seconds: number }) {
+function simulate(opts: { renderMs: number; jitterMs: number; pauseAtTick?: number; pauseMs?: number; seconds: number; tempo?: number; tempoAt?: Array<[number, number]> }) {
   const hist: Frame[] = [];
   const tl = new Timeline({ history: hist });
   const clock = new RenderClock();
-  const msPerTick = 1000 / 11;
+  const msPerTick = 1000 / (11 * (opts.tempo ?? 1));
   const sent: Array<{ at: number; tick: number }> = [];
   let t = 0, tick = 0, pauseLeft = opts.pauseMs ?? 0;
   while (t < opts.seconds * 1000) {
     if (opts.pauseAtTick !== undefined && tick === opts.pauseAtTick && pauseLeft > 0) { t += msPerTick; pauseLeft -= msPerTick; continue; }
-    tick++; t += msPerTick;
+    const tp = (opts.tempoAt ?? []).filter(([s]) => t >= s * 1000).at(-1)?.[1] ?? (opts.tempo ?? 1);
+    tick++; t += 1000 / (11 * tp);
     if (tick % 2 === 0) sent.push({ at: t, tick });
   }
   let seed = 7; const rnd = () => ((seed = (seed * 16807) % 2147483647) / 2147483647);
@@ -54,6 +55,31 @@ describe('Renderuhr (3D)', () => {
     const mean = steps.reduce((a, b) => a + b, 0) / steps.length;
     expect(Math.min(...steps)).toBeGreaterThan(mean * 0.5);
     expect(Math.max(...steps)).toBeLessThan(mean * 1.6);
+  });
+
+  it('Tempo 4× auf langsamem Gerät (5 Bilder/s, Bilder kommen gebündelt): Darstellung hält mit dem Server Schritt', () => {
+    const r = simulate({ renderMs: 200, jitterMs: 60, tempo: 4, seconds: 20 }).filter((x) => x.now > 4000);
+    const a = r[0]!, b = r.at(-1)!;
+    const shown = (b.T - a.T) / ((b.now - a.now) / 1000), server = (b.latest - a.latest) / ((b.now - a.now) / 1000);
+    expect(server).toBeGreaterThan(40);
+    expect(shown).toBeGreaterThan(server * 0.95);
+    expect(Math.max(...r.map((x) => x.latest - x.T))).toBeLessThan(LEAD_TICKS + 12);
+  });
+
+  it('Tempowechsel 1× → 4× → 1× bei 5 Bildern/s: holt schnell auf, kein langes Stehen beim Verlangsamen', () => {
+    const r = simulate({ renderMs: 200, jitterMs: 60, tempoAt: [[0, 1], [10, 4], [20, 1]], seconds: 32 }).filter((x) => x.now > 3000);
+    const lag = r.map((x) => x.latest - x.T);
+    let run = 0, worst = 0;
+    for (let k = 1; k < r.length; k++) { if (r[k]!.T - r[k - 1]!.T < 0.05) { run += 200; worst = Math.max(worst, run); } else run = 0; }
+    expect(Math.max(...lag)).toBeLessThan(LEAD_TICKS + 14);
+    expect(lag[r.findIndex((x) => x.now >= 13000)]!).toBeLessThan(LEAD_TICKS + 4);
+    expect(worst).toBeLessThanOrEqual(400);
+  });
+
+  it('Haltezeit auf langsamem Gerät (5 Bilder/s): das letzte Bild wird erreicht', () => {
+    const r = simulate({ renderMs: 200, jitterMs: 60, pauseAtTick: 200, pauseMs: 2000, seconds: 25 });
+    const inPause = r.filter((x) => x.latest === 200);
+    expect(inPause.at(-1)!.T).toBeGreaterThan(199.4);
   });
 
   it('echte Pause des Servers (Haltezeit): Vorlauf wird abgebaut, das letzte Bild wird erreicht', () => {
