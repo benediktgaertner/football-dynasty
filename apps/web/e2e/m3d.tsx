@@ -153,20 +153,32 @@ async function clips() {
   (window as unknown as Record<string, unknown>).__m3d = { ready: true };
 }
 
-/** Live-Match mit lokaler Engine: ?view=match&seed=…&start=<tick>&tempo=1&cam=tv&slow=1 */
+/**
+ * Live-Match mit lokaler Engine und Presenter des Match-Servers:
+ * ?view=match&seed=…&start=<tick>&tempo=1&cam=tv&slow=1&rec=1
+ * rec=1: eigene Uhr – __m3d.rec.step(ms) setzt Uhr, Presenter und Darstellung weiter (Aufnahme Bild für Bild).
+ */
 function matchView() {
-  const lm = localMatch(q.get('seed') ?? 'm3d-1', { start: Number(q.get('start') ?? 0), tempo: Number(q.get('tempo') ?? 1) });
+  const rec = q.get('rec') === '1';
+  const vclock = { t: 0 };
+  const lm = localMatch(q.get('seed') ?? 'm3d-1', { start: Number(q.get('start') ?? 0), tempo: Number(q.get('tempo') ?? 1), clock: rec ? () => vclock.t : undefined });
   const handle: { current: View3DHandle | null } = { current: null };
   if (q.get('paused') === '1') lm.source.paused = true;
-  (window as unknown as Record<string, unknown>).__m3d = { ready: true, handle, engine: lm.engine, source: lm.source, lm };
+  const recApi = {
+    get t() { return vclock.t; },
+    /** Uhr um ms weiter, Presenter pumpen; das nächste Bild rendert zu dieser Zeit */
+    step(ms: number) { vclock.t += ms; lm.pump(); },
+  };
+  (window as unknown as Record<string, unknown>).__m3d = { ready: true, handle, engine: lm.engine, source: lm.source, lm, rec: rec ? recApi : null };
   const W = Number(q.get('w') ?? 1280), H = Number(q.get('h') ?? 720);
   function App() {
     const [, force] = useState(0);
     useEffect(() => { const t = setInterval(() => force((x) => x + 1), 500); return () => clearInterval(t); }, []);
+    useEffect(() => { if (rec) { const t = setInterval(() => { if (handle.current && !handle.current.now) handle.current.now = () => vclock.t; }, 20); return () => clearInterval(t); } }, []);
     const st = handle.current?.stats;
     return createElement('div', { style: { position: 'relative', width: W, height: H } },
       createElement(MatchView3D, { source: lm.source, teams: lm.teams, homeColor: lm.teams.home.color, awayColor: lm.teams.away.color, handle,
-        slow: Number(q.get('slow') ?? 1), camera: (q.get('cam') ?? 'tv') as 'tv' }),
+        slow: Number(q.get('slow') ?? 1), camera: (q.get('cam') ?? 'tv') as 'tv', events: () => lm.events }),
       q.get('hud') === '0' ? null : createElement('div', { 'data-testid': 'hud', style: { position: 'absolute', left: 8, top: 8, color: '#fff', font: '12px monospace', background: 'rgba(0,0,0,.45)', padding: '2px 6px' } },
         st ? `tick ${st.tick.toFixed(1)} · ${st.fps} fps · ${st.players} Spieler · ${st.drawCalls} Draws · ${Math.round(st.triangles / 1000)}k Dreiecke · ${st.tps} Ticks/s` : '…'));
   }

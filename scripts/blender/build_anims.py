@@ -176,8 +176,8 @@ def amplify(clip, k, name, keep=('Hips',), hip_bob=1.0, per_bone=None):
             if r.dot(q) < 0:
                 r = -r
             acc += Vector((r.w, r.x, r.y, r.z))
-        acc.normalize()
-        mean[bn] = Quaternion((acc[0], acc[1], acc[2], acc[3]))
+        # Achtung: Vector.normalize() normiert 4D-Vektoren nur über x, y, z – daher als Quaternion normieren
+        mean[bn] = Quaternion((acc[0], acc[1], acc[2], acc[3])).normalized()
     hl = [fr['Hips'][0] for fr in clip.frames]
     hm = sum(hl, Vector((0, 0, 0))) / n
     out = []
@@ -436,10 +436,14 @@ def main():
     walk = amplify(J, 0.62, 'Walk', hip_bob=0.35, per_bone={'Spine': 0.4, 'Spine1': 0.4, 'Spine2': 0.4, 'LeftArm': 0.45, 'RightArm': 0.45, 'LeftForeArm': 0.3, 'RightForeArm': 0.3})
     walk = retime(walk, 1.2, 'Walk')
     ARMS1 = {'LeftArm': 1.0, 'RightArm': 1.0, 'LeftForeArm': 1.0, 'RightForeArm': 1.0, 'LeftShoulder': 1.0, 'RightShoulder': 1.0, 'LeftHand': 1.0, 'RightHand': 1.0}
-    run = retime(amplify(J, 1.2, 'Run', hip_bob=1.1, per_bone=ARMS1), 0.84, 'Run')
-    run = armature_rotate(master, run, 'Spine', (1, 0, 0), lambda u, i: math.radians(6))
-    sprint = retime(amplify(J, 1.42, 'Sprint', hip_bob=1.2, per_bone={**ARMS1, 'LeftArm': 1.12, 'RightArm': 1.12, 'LeftUpLeg': 1.5, 'RightUpLeg': 1.5}), 0.68, 'Sprint')
-    sprint = armature_rotate(master, sprint, 'Spine', (1, 0, 0), lambda u, i: math.radians(11))
+    # Run: ≈ 4,8 m/s, Zyklus 0,6 s (≈ 1,45 m je Schritt); Sprint: ≈ 7 m/s, Zyklus 0,5 s (≈ 1,75 m je Schritt,
+    # 4 Schritte/s) – Oberschenkel und Knie deutlich weiter, Arme kräftiger, Oberkörper 13° vor. Schnelle Läufe
+    # entstehen so über die Schrittlänge statt über ein höheres Abspieltempo (Trippeln).
+    run = retime(amplify(J, 1.2, 'Run', hip_bob=1.1, per_bone={**ARMS1, 'LeftUpLeg': 1.4, 'RightUpLeg': 1.4, 'LeftLeg': 1.2, 'RightLeg': 1.2}), 0.76, 'Run')
+    run = armature_rotate(master, run, 'Spine', (1, 0, 0), lambda u, i: math.radians(7))
+    sprint = retime(amplify(J, 1.4, 'Sprint', hip_bob=1.2, per_bone={**ARMS1, 'LeftArm': 1.2, 'RightArm': 1.2, 'LeftForeArm': 1.08, 'RightForeArm': 1.08,
+                                                                     'LeftUpLeg': 1.7, 'RightUpLeg': 1.7, 'LeftLeg': 1.4, 'RightLeg': 1.4}), 0.64, 'Sprint')
+    sprint = armature_rotate(master, sprint, 'Spine', (1, 0, 0), lambda u, i: math.radians(13))
     for c in (walk, run, sprint):
         c.meta['loop'] = True
         c.meta['source'] = 'abgeleitet aus Jog_Forward'
@@ -501,6 +505,32 @@ def main():
     shield.meta.update(loop=True, source='Schlüsselposen')
     clips.append(shield)
 
+    # Torjubel und Reaktionen (Schlüsselposen): Arme hoch mit Wippen, zum Himmel zeigen, Klatschen, Enttäuschung
+    LEGS = {k: A[k] for k in ('LeftUpLeg', 'RightUpLeg', 'LeftLeg', 'RightLeg', 'LeftFoot', 'RightFoot')}
+    BEND = {'LeftUpLeg': [((1, 0, 0), -16), ((0, 0, 1), 3)], 'RightUpLeg': [((1, 0, 0), -16), ((0, 0, 1), -3)],
+            'LeftLeg': [((1, 0, 0), 30)], 'RightLeg': [((1, 0, 0), 30)], 'LeftFoot': [((1, 0, 0), -14)], 'RightFoot': [((1, 0, 0), -14)]}
+    UP = {'LeftArm': [((0, 1, 0), -12), ((0, 0, 1), 58)], 'RightArm': [((0, 1, 0), 12), ((0, 0, 1), -58)],
+          'LeftForeArm': [((0, 0, 1), 12)], 'RightForeArm': [((0, 0, 1), -12)],
+          'Spine': [((1, 0, 0), -5)], 'Spine1': [((1, 0, 0), -3)], 'Neck': [((1, 0, 0), -10)], 'Head': [((1, 0, 0), -8)]}
+    UP2 = {**UP, 'LeftArm': [((0, 1, 0), -16), ((0, 0, 1), 66)], 'RightArm': [((0, 1, 0), 16), ((0, 0, 1), -66)]}
+    ch = pose_clip(master, 'Cheer', 2.4, [(0, {**A}, 0), (0.3, {**UP, **LEGS}, 0), (0.55, {**UP2, **BEND}, 5), (0.8, {**UP, **LEGS}, 0),
+                                          (1.05, {**UP2, **BEND}, 5), (1.3, {**UP, **LEGS}, 0), (1.55, {**UP2, **BEND}, 5), (1.8, {**UP, **LEGS}, 0), (2.4, {**UP, **LEGS}, 0)])
+    SKY = {**A, 'RightArm': [((0, 1, 0), 10), ((0, 0, 1), -84)], 'RightForeArm': [((0, 0, 1), -6)], 'LeftArm': [((0, 0, 1), -68), ((1, 0, 0), -6)],
+           'Spine': [((1, 0, 0), -7)], 'Neck': [((1, 0, 0), -16)], 'Head': [((1, 0, 0), -12)]}
+    sky = pose_clip(master, 'Point_Sky', 2.4, [(0, {**A}, 0), (0.35, SKY, 0), (1.6, {**SKY, 'Spine': [((1, 0, 0), -9)]}, 0), (2.4, SKY, 0)])
+    CL = {**A, 'LeftArm': [((0, 0, 1), -70), ((1, 0, 0), -55)], 'RightArm': [((0, 0, 1), 70), ((1, 0, 0), -55)],
+          'LeftForeArm': [((1, 0, 0), -50), ((0, 1, 0), -62)], 'RightForeArm': [((1, 0, 0), -50), ((0, 1, 0), 62)]}
+    CO = {**CL, 'LeftForeArm': [((1, 0, 0), -50), ((0, 1, 0), -44)], 'RightForeArm': [((1, 0, 0), -50), ((0, 1, 0), 44)]}
+    clap = pose_clip(master, 'Clap', 2.0, [(0, {**A}, 0)] + [(0.25 + i * 0.22, CO if i % 2 == 0 else CL, 0) for i in range(8)])
+    DJ = {**A, 'Spine': [((1, 0, 0), 16)], 'Spine1': [((1, 0, 0), 8)], 'Neck': [((1, 0, 0), 14)], 'Head': [((1, 0, 0), 14)],
+          'LeftArm': [((0, 0, 1), -76), ((1, 0, 0), -8)], 'RightArm': [((0, 0, 1), 76), ((1, 0, 0), -8)],
+          'LeftForeArm': [((1, 0, 0), -18)], 'RightForeArm': [((1, 0, 0), -18)]}
+    DJ2 = {**DJ, 'Neck': [((1, 0, 0), 20)], 'Head': [((1, 0, 0), 18), ((0, 1, 0), 10)]}
+    dej = pose_clip(master, 'Dejected', 2.4, [(0, {**A}, 0), (0.5, DJ, 0), (1.5, DJ2, 0), (2.4, DJ, 0)])
+    for c in (ch, sky, clap, dej):
+        c.meta.update(source='Schlüsselposen (Torjubel/Reaktion)', exitT=c.duration)
+        clips.append(c)
+
     # Volley: Strike_Foward_Jog mit höher geführtem Schussbein
     sv = src['Strike_Foward_Jog']
     tc, _ = peak(sv, 'RightToe', 0.2, 0.8)
@@ -551,6 +581,10 @@ def main():
         write_action(master, c)
     print('aktionen', round(time.time() - t0, 1))
 
+    # Der FBX-Import stellt die Szene auf die Bildrate der Quelle (Mixamo: 60 fps). Unsere Frames sind mit 30 fps
+    # abgetastet – ohne Zurücksetzen schreibt der glTF-Export alle Clips mit halber Dauer (doppeltes Tempo).
+    bpy.context.scene.render.fps = FPS
+    bpy.context.scene.render.fps_base = 1.0
     os.makedirs(OUT_WEB, exist_ok=True)
     os.makedirs(OUT_BLEND, exist_ok=True)
     meta = [c.meta for c in clips]

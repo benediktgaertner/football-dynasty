@@ -147,7 +147,7 @@ function netTexture(): THREE.CanvasTexture {
   return t;
 }
 
-/** Tor mit Pfosten, Latte, Netz (Rückwand, Dach, Seiten) und Netzbügeln; facing = +1 (rechts) oder −1 (links) */
+/** Tor mit Pfosten, Latte, Netz (Rückwand, Dach, Seiten) und Netzbügeln; side 0 = links (x = 0), 1 = rechts (x = 105) */
 function buildGoal(side: 0 | 1, net: THREE.Texture): THREE.Group {
   const g = new THREE.Group();
   const white = new THREE.MeshStandardMaterial({ color: 0xf4f4f4, roughness: 0.35, metalness: 0.1 });
@@ -198,8 +198,10 @@ function buildGoal(side: 0 | 1, net: THREE.Texture): THREE.Group {
     const tube = new THREE.TubeGeometry(new THREE.CatmullRomCurve3(pts, false, 'catmullrom', 0.1), 12, 0.025, 6, false);
     g.add(new THREE.Mesh(tube, rod));
   }
+  // Lokal liegt das Netz bei −x hinter der Torlinie (x = 0). Linkes Tor: so lassen (Netz Richtung −x, zur Tribüne);
+  // rechtes Tor: um 180° drehen (Netz Richtung +x). Die Öffnung mit Pfosten und Latte zeigt jeweils zum Feld.
   g.position.set(side ? PL / 2 : -PL / 2, 0, 0);
-  if (!side) g.rotation.y = Math.PI; // Netz liegt jeweils hinter der Torlinie
+  if (side) g.rotation.y = Math.PI;
   return g;
 }
 

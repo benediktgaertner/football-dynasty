@@ -29,6 +29,10 @@ export interface View3DHandle {
   freeze: number | null;
   /** Prüfstand: Nahkamera auf einen Punkt (Platzkoordinaten) statt TV-Kamera */
   closeUp: { x: number; y: number; dist?: number; yaw?: number; h?: number } | null;
+  /** Prüfstand/Aufnahme: eigene Uhr (ms) statt performance.now() – Bild für Bild aufnehmen */
+  now: (() => number) | null;
+  /** Prüfstand: Zustand des letzten Bildes (Ball, Kamera, Abblendung) */
+  probe: { ball: [number, number, number]; mode: string; cam: [number, number, number]; fade: number; latest: number };
 }
 
 export interface MatchView3DProps {
@@ -98,7 +102,7 @@ export function MatchView3D({ source, teams, homeColor, awayColor, stadium, slow
     const tl = new Timeline(source);
     const clock = new RenderClock();
     const stats: View3DStats = { fps: 0, tick: 0, players: 0, drawCalls: 0, triangles: 0, lead: LEAD_TICKS, tps: 10, cuts: 0, ballCuts: 0 };
-    const h: View3DHandle = { tick: 0, stats, freeze: null, closeUp: null };
+    const h: View3DHandle = { tick: 0, stats, freeze: null, closeUp: null, now: null, probe: { ball: [0, 0, 0], mode: '', cam: [0, 0, 0], fade: 0, latest: 0 } };
     if (handle) handle.current = h;
     (window as unknown as { __m3dMatch?: View3DHandle }).__m3dMatch = h;
 
@@ -142,7 +146,8 @@ export function MatchView3D({ source, teams, homeColor, awayColor, stadium, slow
 
     // TV-Kamera: Haupttribüne (Seite y = 68), erhöht, schwenkt mit dem Spielgeschehen
     const camState = { x: 0, z: 0, zoom: 1 };
-    const updateCamera = (bx: number, by: number, dt: number) => {
+    const camPos = new THREE.Vector3(), camLook = new THREE.Vector3(), cPos = new THREE.Vector3(), cLook = new THREE.Vector3();
+    const updateCamera = (bx: number, by: number, dt: number, T = -1) => {
       const mode = live.current.camera;
       if (h.closeUp || mode === 'close') {
         const c = h.closeUp ?? { x: bx, y: by };
@@ -153,12 +158,16 @@ export function MatchView3D({ source, teams, homeColor, awayColor, stadium, slow
         cam.updateProjectionMatrix();
         return;
       }
+      // Torjubel: Torschütze statt Ball im Bild (etwas enger)
+      const cel = director && T >= 0 ? director.staging.celebration(T) : null;
+      const scorer = cel ? director!.players.get(cel.id) : null;
+      if (cel && scorer) { bx += (scorer.pos[0] - bx) * cel.w; by += (scorer.pos[1] - by) * cel.w; }
       const tx = Math.max(-34, Math.min(34, bx - PL / 2));
       const k = 1 - Math.exp(-dt / 0.55);
       camState.x += (tx - camState.x) * k;
       camState.z += ((by - PW / 2) * 0.3 - camState.z) * (1 - Math.exp(-dt / 0.9));
       // näher am Strafraum ⇒ etwas enger
-      const zoomT = Math.abs(bx - PL / 2) > 30 ? 1.12 : 1;
+      const zoomT = cel ? 1.35 : Math.abs(bx - PL / 2) > 30 ? 1.12 : 1;
       camState.zoom += (zoomT - camState.zoom) * (1 - Math.exp(-dt / 1.2));
       if (mode === 'high') {
         cam.position.set(camState.x * 0.6, 62, PW / 2 + 48);
@@ -170,41 +179,66 @@ export function MatchView3D({ source, teams, homeColor, awayColor, stadium, slow
         cam.fov = 34;
         cam.lookAt(side * (PL / 2 - 18), 0, camState.z);
       } else {
-        cam.position.set(camState.x * 0.9, 19, PW / 2 + 30);
-        cam.fov = 26 / camState.zoom;
-        cam.lookAt(camState.x, 0, camState.z + 2);
+        camPos.set(camState.x * 0.9, 19, PW / 2 + 30);
+        camLook.set(camState.x, 0, camState.z + 2);
+        let fov = 26 / camState.zoom;
+        // Ecke: Regiekamera schräg hinter der Eckfahne (Fahne, Ball, Schütze, Strafraum), nach dem Schuss zurück
+        const cs = director && T >= 0 ? director.staging.cornerShot(T) : null;
+        if (cs && cs.w > 0) {
+          const { flag, spot } = cs.shot;
+          const ox = flag[0] - spot[0], oy = flag[1] - spot[1], ol = Math.hypot(ox, oy) || 1;
+          cPos.set(flag[0] + (ox / ol) * 8 - PL / 2, 7, flag[1] + (oy / ol) * 8 - PW / 2);
+          cLook.set(flag[0] + (spot[0] - flag[0]) * 0.42 - PL / 2, 0.4, flag[1] + (spot[1] - flag[1]) * 0.42 - PW / 2);
+          if (cs.follow > 0) cLook.lerp(new THREE.Vector3(bx - PL / 2, 0.5, by - PW / 2), cs.follow);
+          const w = cs.w * cs.w * (3 - 2 * cs.w);
+          camPos.lerp(cPos, w); camLook.lerp(cLook, w);
+          fov += (40 - fov) * w;
+        }
+        cam.position.copy(camPos);
+        cam.fov = fov;
+        cam.lookAt(camLook);
       }
       cam.updateProjectionMatrix();
     };
 
-    let lastNow = performance.now();
+    const clockNow = () => (h.now ? h.now() : performance.now());
+    let lastNow = clockNow();
     let lastScene = -1, fadeUntil = 0;
     let fpsAcc = 0, fpsN = 0, fpsT = lastNow;
     const loop = () => {
       if (disposed) return;
       raf = requestAnimationFrame(loop);
-      const now = performance.now();
+      const now = clockNow();
       const dt = Math.min(0.1, (now - lastNow) / 1000);
       lastNow = now;
       tl.sync();
       ensurePlayers();
-      clock.slow = live.current.slow;
+      // Torschuss bei 2×/4×: Endflug in Echtzeit (Server-Tempo ≈ Ticks/s ÷ 10)
+      clock.slow = live.current.slow * (h.freeze === null ? tl.goalSlow(clock.tick, clock.ticksPerSecond / 10) : 1);
       const T = h.freeze ?? clock.update(now, tl);
       if (director && ball && T >= 0) {
+        const evs = live.current.events?.();
+        if (evs) director.setEvents(evs);
         director.plan(T);
         director.setBall(ball.state.p);
         director.update(T);
+        // TV-Kamera (weit weg): Ball etwas größer darstellen, Nahkamera in Originalgröße
+        ball.visualScale = h.closeUp || live.current.camera === 'close' ? 1 : 1.35;
         const bs = ball.update(T, dt);
         // Schnitt (Neuaufstellung, Ball versetzt): kurze Abblende wie in der TV-Regie
         const sc = tl.frameAt(T)?.scene ?? 0;
-        const cut = sc !== lastScene && lastScene >= 0;
+        // kleine Szenenwechsel (z. B. Freistoß am Tatort) ohne Abblende
+        const cut = sc !== lastScene && lastScene >= 0 && tl.sceneJump(T, (id) => director!.staging.staged(id, T)) > 2.5;
         if (cut || ball.jumped) {
           if (now > fadeUntil) { if (cut) stats.cuts++; else stats.ballCuts++; }
           fadeUntil = now + 380;
         }
         lastScene = sc;
-        if (fade.current) fade.current.style.opacity = String(Math.max(0, Math.min(1, (fadeUntil - now) / 380)) ** 0.7);
-        updateCamera(bs.p[0], bs.p[1], dt);
+        const fadeOp = Math.max(0, Math.min(1, (fadeUntil - now) / 380)) ** 0.7;
+        if (fade.current) fade.current.style.opacity = String(fadeOp);
+        const pr = h.probe;
+        pr.ball[0] = bs.p[0]; pr.ball[1] = bs.p[1]; pr.ball[2] = bs.p[2]; pr.mode = bs.mode; pr.fade = fadeOp; pr.latest = tl.lastTick;
+        updateCamera(bs.p[0], bs.p[1], dt, T);
         h.tick = T;
         // Ton und Ereignisse im Takt des gezeigten Bildes (nicht des neuesten Serverbildes)
         const fr = tl.frameAt(T);
@@ -217,6 +251,7 @@ export function MatchView3D({ source, teams, homeColor, awayColor, stadium, slow
         }
         live.current.onFrame?.(T);
       } else updateCamera(PL / 2, PW / 2, dt);
+      h.probe.cam[0] = cam.position.x + PL / 2; h.probe.cam[1] = cam.position.z + PW / 2; h.probe.cam[2] = cam.position.y;
       renderer.render(scene, cam);
       fpsN++; fpsAcc += dt;
       if (now - fpsT > 1000) {
@@ -236,7 +271,7 @@ export function MatchView3D({ source, teams, homeColor, awayColor, stadium, slow
       director = new Director(a, tl);
       ball = new BallModel(tl, director);
       (h as View3DHandle & { debug?: unknown }).debug = { director, ball, tl };
-      scene.add(ball.mesh);
+      scene.add(ball.mesh, ball.shadow);
       ensurePlayers();
       setReady(true);
     }).catch((e) => { console.error(e); setErr('3D-Daten konnten nicht geladen werden.'); live.current.onError?.(); });

@@ -4173,15 +4173,15 @@
 "tags": [],
 "source": "abgeleitet aus Jog_Forward",
 "duration": 0.967,
-"footSpeed": 1.126,
+"footSpeed": 1.225,
 "footVelocity": [
 -0.027,
-1.126
+1.225
 ],
-"speed": 1.126,
+"speed": 1.225,
 "velocity": [
 -0.027,
-1.126
+1.225
 ]
 },
 {
@@ -4190,16 +4190,16 @@
 "contacts": [],
 "tags": [],
 "source": "abgeleitet aus Jog_Forward",
-"duration": 0.667,
-"footSpeed": 4.618,
+"duration": 0.6,
+"footSpeed": 4.801,
 "footVelocity": [
--0.332,
-4.606
+-0.038,
+4.801
 ],
-"speed": 4.618,
+"speed": 4.801,
 "velocity": [
--0.332,
-4.606
+-0.038,
+4.801
 ]
 },
 {
@@ -4208,16 +4208,16 @@
 "contacts": [],
 "tags": [],
 "source": "abgeleitet aus Jog_Forward",
-"duration": 0.533,
-"footSpeed": 5.807,
+"duration": 0.5,
+"footSpeed": 7.04,
 "footVelocity": [
--0.466,
-5.788
+-0.035,
+7.04
 ],
-"speed": 5.807,
+"speed": 7.04,
 "velocity": [
--0.466,
-5.788
+-0.035,
+7.04
 ]
 },
 {
@@ -4296,6 +4296,42 @@
 -0.0,
 0.0
 ]
+},
+{
+"name": "Cheer",
+"loop": false,
+"contacts": [],
+"tags": [],
+"source": "Schlüsselposen (Torjubel/Reaktion)",
+"exitT": 2.4,
+"duration": 2.4
+},
+{
+"name": "Point_Sky",
+"loop": false,
+"contacts": [],
+"tags": [],
+"source": "Schlüsselposen (Torjubel/Reaktion)",
+"exitT": 2.4,
+"duration": 2.4
+},
+{
+"name": "Clap",
+"loop": false,
+"contacts": [],
+"tags": [],
+"source": "Schlüsselposen (Torjubel/Reaktion)",
+"exitT": 2.0,
+"duration": 2.0
+},
+{
+"name": "Dejected",
+"loop": false,
+"contacts": [],
+"tags": [],
+"source": "Schlüsselposen (Torjubel/Reaktion)",
+"exitT": 2.4,
+"duration": 2.4
 },
 {
 "name": "Volley",

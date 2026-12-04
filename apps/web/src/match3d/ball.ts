@@ -27,11 +27,20 @@ export class BallModel {
   private lastP: [number, number, number] = [PL / 2, PW / 2, BALL_R];
   private startCache = new Map<number, [number, number, number]>();
   readonly mesh: THREE.Mesh;
+  /** Bodenschatten direkt unter dem Ball: kleiner und blasser, je höher der Ball ist (Höhe und Flugrichtung lesbar) */
+  readonly shadow: THREE.Mesh;
+  /** Darstellungsgröße (TV-Kamera etwas größer, damit der Ball aus der Entfernung erkennbar bleibt) */
+  visualScale = 1;
   private spinAxis = new THREE.Vector3(1, 0, 0);
 
   constructor(private tl: Timeline, private dir: Director) {
-    this.mesh = new THREE.Mesh(new THREE.SphereGeometry(BALL_R, 24, 16), new THREE.MeshStandardMaterial({ map: ballTexture(), roughness: 0.45 }));
-    this.mesh.castShadow = true;
+    this.mesh = new THREE.Mesh(new THREE.SphereGeometry(BALL_R, 24, 16), new THREE.MeshStandardMaterial({
+      map: ballTexture(), roughness: 0.38, metalness: 0, color: 0xffffff, emissive: 0xffffff, emissiveIntensity: 0.22,
+    }));
+    this.mesh.castShadow = false; // eigener Bodenschatten (die Schattenkarte ist für den Ball zu grob)
+    this.shadow = new THREE.Mesh(new THREE.PlaneGeometry(1, 1), new THREE.MeshBasicMaterial({ map: blobTexture(), transparent: true, depthWrite: false, opacity: 0.6, color: 0x000000 }));
+    this.shadow.rotation.x = -Math.PI / 2;
+    this.shadow.renderOrder = 1;
   }
 
   /** Startpunkt eines Flugs: Kontaktpunkt des Schützen (einmal festgelegt, damit die Bahn nicht springt) */
@@ -243,7 +252,16 @@ export class BallModel {
       this.mesh.rotateOnWorldAxis(this.spinAxis, d / BALL_R);
     }
     this.lastP[0] = p[0]; this.lastP[1] = p[1]; this.lastP[2] = p[2];
-    this.mesh.position.set(p[0] - PL / 2, p[2], p[1] - PW / 2);
+    const vs = this.visualScale;
+    this.mesh.scale.setScalar(vs);
+    this.mesh.position.set(p[0] - PL / 2, Math.max(p[2], BALL_R * vs), p[1] - PW / 2);
+    // Schatten: am Boden 0,5 m breit und kräftig, in 3 m Höhe deutlich kleiner und blasser
+    const hgt = Math.max(0, p[2] - BALL_R);
+    const k2 = 1 / (1 + hgt * 0.45);
+    this.shadow.position.set(p[0] - PL / 2, 0.025, p[1] - PW / 2);
+    this.shadow.scale.setScalar(BALL_R * vs * 4.2 * (0.55 + 0.45 * k2));
+    (this.shadow.material as THREE.MeshBasicMaterial).opacity = 0.62 * k2;
+    this.shadow.visible = this.mesh.visible && p[0] > -6 && p[0] < PL + 6;
     return st;
   }
 
@@ -251,24 +269,46 @@ export class BallModel {
     this.mesh.geometry.dispose();
     const m = this.mesh.material as THREE.MeshStandardMaterial;
     m.map?.dispose(); m.dispose();
+    this.shadow.geometry.dispose();
+    const sm = this.shadow.material as THREE.MeshBasicMaterial;
+    sm.map?.dispose(); sm.dispose();
   }
 }
 
-/** Ballmuster (weiß mit dunklen Feldern, äquirektangulär) */
+/** Ballmuster: hell weiß mit dezenten dunklen Details (kleine Felder + feine Nähte), äquirektangulär */
 function ballTexture(): THREE.CanvasTexture {
   const c = document.createElement('canvas');
   c.width = 256; c.height = 128;
   const g = c.getContext('2d')!;
-  g.fillStyle = '#f7f7f4'; g.fillRect(0, 0, 256, 128);
-  g.fillStyle = '#1d2026';
-  const spots: Array<[number, number]> = [[0.5, 0.5], [0, 0.5], [0.25, 0.18], [0.75, 0.18], [0.25, 0.82], [0.75, 0.82], [0.5, 0.02], [0.5, 0.98], [0.0, 0.02], [0, 0.98], [1, 0.5]];
+  g.fillStyle = '#ffffff'; g.fillRect(0, 0, 256, 128);
+  // feine Nähte (gebogene Bahnen)
+  g.strokeStyle = 'rgba(40,44,52,0.55)'; g.lineWidth = 1.4;
+  for (let k = 0; k < 6; k++) {
+    g.beginPath();
+    for (let x = 0; x <= 256; x += 4) { const y = 64 + Math.sin((x / 256) * Math.PI * 2 + k) * 34 * Math.cos(k * 0.7); if (x) g.lineTo(x, y); else g.moveTo(x, y); }
+    g.stroke();
+  }
+  g.fillStyle = '#20242c';
+  const spots: Array<[number, number]> = [[0.5, 0.5], [0, 0.5], [0.25, 0.2], [0.75, 0.2], [0.25, 0.8], [0.75, 0.8], [1, 0.5]];
   for (const [u, v] of spots) {
     g.beginPath();
-    const cx = u * 256, cy = v * 128, r = 13;
+    const cx = u * 256, cy = v * 128, r = 7.5;
     for (let i = 0; i < 5; i++) { const a = -Math.PI / 2 + (i * 2 * Math.PI) / 5; const x = cx + Math.cos(a) * r * (1 / Math.max(0.35, Math.cos((v - 0.5) * Math.PI))), y = cy + Math.sin(a) * r; if (i) g.lineTo(x, y); else g.moveTo(x, y); }
     g.closePath(); g.fill();
   }
   const t = new THREE.CanvasTexture(c);
   t.colorSpace = THREE.SRGBColorSpace;
+  return t;
+}
+
+/** weicher runder Schatten (radialer Verlauf) */
+function blobTexture(): THREE.CanvasTexture {
+  const c = document.createElement('canvas');
+  c.width = c.height = 64;
+  const g = c.getContext('2d')!;
+  const gr = g.createRadialGradient(32, 32, 0, 32, 32, 32);
+  gr.addColorStop(0, 'rgba(255,255,255,1)'); gr.addColorStop(0.45, 'rgba(255,255,255,0.75)'); gr.addColorStop(1, 'rgba(255,255,255,0)');
+  g.fillStyle = gr; g.fillRect(0, 0, 64, 64);
+  const t = new THREE.CanvasTexture(c);
   return t;
 }

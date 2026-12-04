@@ -23,7 +23,11 @@ export interface FlightInfo {
   kind: 'ground' | 'lofted' | 'through' | 'cross' | 'shot' | 'set_piece'; by: string | null; target: string | null; result?: FlightResult; part: 'foot' | 'head' | 'hand';
 }
 /** Wiedergabetempo der gemeinsamen Server-Uhr; votes = offene Beschleunigungswünsche, needed = Manager, die zustimmen müssen */
-export interface TempoState { value: number; votes: Partial<Record<Side, number>>; needed: Side[] }
+export interface TempoState {
+  value: number; votes: Partial<Record<Side, number>>; needed: Side[];
+  /** Server ohne Tempo-Steuerung (Stand vor dem 3D-Paket: doppelte Abspielgeschwindigkeit, Partie ≈ 3 min) */
+  outdated?: boolean;
+}
 export interface MatchEvent { tick: number; minute: number; type: string; side: Side | null; playerId?: string; otherId?: string; text: string; xg?: number }
 export interface RosterPlayer { id: string; shirt: number; name: string; first_name?: string; position: string; overall: number; age?: number; region?: string }
 export interface RosterTeam { clubId: string; name: string; shortName: string; color: string; colorAlt: string; kit: { pattern: string; primary: string; secondary: string } | null; control: 'human' | 'ai'; players: RosterPlayer[] }
@@ -349,7 +353,7 @@ export class MatchClient {
         const events = from > 0 && from <= this.state.events.length ? [...this.state.events.slice(0, from), ...m.events] : m.events;
         this.emit({ connection: 'open', error: null, reconnect: null, recoveredAt: reconnected ? Date.now() : this.state.recoveredAt, role: m.role, status: m.status, teams: m.teams, events, view: m.view, latest: m.snapshot, kind: m.kind, stadium: m.stadium ?? null,
           ...this.walkoutFrom(m.status === 'waiting' ? Number(m.walkoutMs) : 0, Number(m.walkoutTotalMs ?? 0), m.skipVotes, m.skipNeeded),
-          tempo: { value: Number(m.tempo ?? 1) || 1, votes: m.tempoVotes ?? {}, needed: Array.isArray(m.tempoNeeded) ? m.tempoNeeded : [] } });
+          tempo: { value: Number(m.tempo ?? 1) || 1, votes: m.tempoVotes ?? {}, needed: Array.isArray(m.tempoNeeded) ? m.tempoNeeded : [], outdated: m.tempo === undefined } });
         // Unbestätigte Befehle vor dem Abbruch: mit derselben id erneut senden (Server führt sie höchstens einmal aus)
         const now = Date.now();
         for (const [id, f] of [...this.inflight]) {

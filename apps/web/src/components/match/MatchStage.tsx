@@ -68,7 +68,11 @@ function ViewControls({ view3d, can3d, onToggle, tempo, mySide, live, onTempo }:
           {view3d ? '▦ Simulation' : '🎥 3D ansehen'}
         </button>
       )}
-      {mySide && live ? (
+      {tempo.outdated ? (
+        <span data-testid="server-outdated" className="rounded-full bg-amber-700/90 px-3 py-1.5 text-sm font-semibold text-cream shadow-lg" title="Der Match-Server läuft noch mit der alten Version (doppeltes Tempo, Partie ≈ 3 Minuten). Match-Server neu deployen.">
+          Alter Match-Server – Tempo fest
+        </span>
+      ) : mySide && live ? (
         <div className="flex overflow-hidden rounded-full bg-ink/80 shadow-lg" role="group" aria-label="Tempo">
           {([1, 2, 4] as const).map((v) => (
             <button key={v} type="button" data-testid={`tempo-${v}`} onClick={() => onTempo(v)}

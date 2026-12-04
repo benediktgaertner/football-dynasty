@@ -1,0 +1,258 @@
+/**
+ * Inszenierung von Spielunterbrechungen in der 3D-Ansicht (nur Darstellung, keine Spiellogik):
+ *
+ * - Torjubel: Der Torschütze reagiert sofort (läuft ein paar Meter Richtung Eckfahne/Kamera und jubelt),
+ *   nahe Mitspieler laufen zu ihm und klatschen/jubeln, weiter entfernte bleiben stehen und reißen die Arme
+ *   hoch, der Gegner lässt die Köpfe hängen. Läuft bis zum Schnitt vor dem Wiederanstoß (Engine-Pause 6 s).
+ * - Foul: Täter grätscht bzw. stellt sich in den Zweikampf, das Opfer stolpert (leichtes Foul) oder fällt,
+ *   bleibt kurz liegen und steht auf (Karte/Verletzung ⇒ hartes Foul). Das Opfer bleibt dabei am Tatort,
+ *   damit der Freistoß ohne sichtbaren Sprung beginnt.
+ * - Ecke: Regiekamera an der Eckfahne (Fahne, Ball, Schütze und Strafraum im Bild), nach dem Schuss
+ *   fährt sie in die Fernsehkamera zurück und folgt dem Flug.
+ *
+ * Positionen während der Inszenierung: Hermite-Bahnen zwischen Schlüsselpunkten (Position + Tempo),
+ * danach weiche Rückkehr zur Serverposition (bzw. Schnitt beim Wiederanstoß).
+ */
+import type { MatchEvent } from '../lib/matchClient';
+import { hashId } from './appearance';
+import { TICK_S, type Timeline } from './timeline';
+import { PL, PW } from './stadium';
+
+type V2 = [number, number];
+interface Key { t: number; p: V2; v: V2 }
+/** Bahn eines Spielers während einer Inszenierung */
+interface Path {
+  keys: Key[];
+  /** ab hier weich zur Serverposition zurück (Ticks) */
+  release: number;
+  /** Ende (nach release + Überblendung bzw. am Schnitt) */
+  end: number;
+  /** nur gültig in dieser Szene (Schnitt beendet die Inszenierung) */
+  scene: number | null;
+}
+export interface StageClip {
+  id: string; key: string; clip: string; yaw: number;
+  /** Clipbeginn (Tick) und Startzeit im Clip (s) – bei `contact` ist startTick der Kontakt-Tick (Ausholbewegung davor) */
+  startTick: number; clipStart?: number; contact?: boolean;
+  /** Ausblenden ab Clipzeit (s), Standard: Ausstieg des Clips; Gewicht 0…1 (Standard 1) */
+  exitT?: number; weight?: number;
+}
+export interface CornerShot { flag: V2; spot: V2; from: number; kick: number | null }
+
+const BLEND = 8; // Ticks Rückkehr zur Serverposition
+
+function hermite(a: Key, b: Key, t: number, out: V2): V2 {
+  const d = (b.t - a.t) * TICK_S;
+  const s = Math.max(0, Math.min(1, (t - a.t) / (b.t - a.t || 1)));
+  const s2 = s * s, s3 = s2 * s;
+  const h00 = 2 * s3 - 3 * s2 + 1, h10 = s3 - 2 * s2 + s, h01 = -2 * s3 + 3 * s2, h11 = s3 - s2;
+  out[0] = h00 * a.p[0] + h10 * d * a.v[0] + h01 * b.p[0] + h11 * d * b.v[0];
+  out[1] = h00 * a.p[1] + h10 * d * a.v[1] + h01 * b.p[1] + h11 * d * b.v[1];
+  return out;
+}
+const clampPitch = (p: V2): V2 => [Math.max(1, Math.min(PL - 1, p[0])), Math.max(1, Math.min(PW - 1, p[1]))];
+const yawTo = (dx: number, dy: number) => Math.atan2(dx, dy);
+const smooth = (x: number) => (x <= 0 ? 0 : x >= 1 ? 1 : x * x * (3 - 2 * x));
+
+export class Staging {
+  private paths = new Map<string, Path>();
+  private seen = new Set<string>();
+  private corners: CornerShot[] = [];
+  /** Kamera-Schwerpunkt während des Torjubels (Torschütze) */
+  private focus: { id: string; from: number; to: number; scene: number | null } | null = null;
+  private readonly tmp: V2 = [0, 0];
+
+  constructor(private tl: Timeline, private sideOf: (id: string) => 'home' | 'away' | null, private isKeeper: (id: string) => boolean) {}
+
+  /**
+   * Neue Ereignisse im Vorlauffenster auswerten. `players` = sichtbare Spieler-IDs,
+   * `schedule` plant einen Clip (Regie). Liefert nichts zurück; Wirkung über pos()/camera().
+   */
+  ingest(events: readonly MatchEvent[], T: number, horizon: number, players: readonly string[], schedule: (c: StageClip) => void): void {
+    for (let i = events.length - 1; i >= 0; i--) {
+      const e = events[i]!;
+      if (e.tick < T - 30) break;
+      if (e.tick > horizon) continue;
+      const key = `${e.type}|${e.tick}|${e.playerId ?? ''}`;
+      if (this.seen.has(key)) continue;
+      if (e.type === 'goal' && e.playerId) { this.seen.add(key); this.goal(e, events, players, schedule); }
+      else if (e.type === 'foul' && e.playerId && e.otherId) { this.seen.add(key); this.foul(e, events, schedule); }
+      else if (e.type === 'corner') { this.seen.add(key); this.addCorner(e); }
+    }
+    // Eckstoß: Flug von der Eckfahne nachtragen, sobald er bekannt ist
+    for (const c of this.corners) {
+      if (c.kick !== null || T > c.from + 80) continue;
+      for (const f of this.tl.flights.values()) {
+        if (f.t0 > c.from && f.t0 < c.from + 80 && Math.hypot(f.from[0] - c.flag[0], f.from[1] - c.flag[1]) < 4) { c.kick = f.t0; break; }
+      }
+    }
+    if (this.seen.size > 400) this.seen = new Set([...this.seen].slice(-200));
+    for (const [id, p] of this.paths) if (p.end < T - 5) this.paths.delete(id);
+    this.corners = this.corners.filter((c) => T < c.from + 120);
+  }
+
+  /** inszenierte Position (Platzkoordinaten) – false, wenn der Spieler der Serverposition folgt */
+  pos(id: string, T: number, server: V2 | null, out: V2): boolean {
+    const p = this.paths.get(id);
+    if (!p || T < p.keys[0]!.t || T > p.end) return false;
+    if (p.scene !== null && (this.tl.frameAt(T)?.scene ?? p.scene) !== p.scene) return false;
+    const k = p.keys;
+    let i = 0;
+    while (i < k.length - 2 && T > k[i + 1]!.t) i++;
+    const a = k[i]!, b = k[Math.min(k.length - 1, i + 1)]!;
+    if (T >= k[k.length - 1]!.t) { out[0] = k[k.length - 1]!.p[0]; out[1] = k[k.length - 1]!.p[1]; }
+    else hermite(a, b, T, out);
+    if (T > p.release && server) {
+      const w = smooth((T - p.release) / BLEND);
+      out[0] += (server[0] - out[0]) * w; out[1] += (server[1] - out[1]) * w;
+    }
+    return true;
+  }
+
+  /** wird gerade inszeniert (für die Schnitt-Erkennung) */
+  staged(id: string, T: number): boolean {
+    const p = this.paths.get(id);
+    return !!p && T >= p.keys[0]!.t && T <= p.end + 2;
+  }
+
+  private addCorner(e: MatchEvent): void {
+    const b = this.tl.ball(e.tick + 1, [0, 0, 0]);
+    const flag: V2 = [b[0] < PL / 2 ? 0 : PL, b[1] < PW / 2 ? 0 : PW];
+    const spot: V2 = [flag[0] === 0 ? 11 : PL - 11, PW / 2];
+    this.corners.push({ flag, spot, from: e.tick, kick: null });
+  }
+
+  /** Regiekamera Eckstoß: Gewicht 0…1 (Eckfahnen-Kamera ⇄ Fernsehkamera), follow 0…1 (Blick folgt dem Ball) */
+  cornerShot(T: number): { shot: CornerShot; w: number; follow: number } | null {
+    for (const c of this.corners) {
+      if (T < c.from) continue;
+      const end = c.kick !== null ? c.kick + 4 : c.from + 60;
+      if (T > end + 16) continue;
+      // nach dem Schuss: 1,6 s Rückfahrt in die Fernsehkamera, Blick folgt dem Ball
+      const w = T <= end ? 1 : 1 - smooth((T - end) / 16);
+      const follow = c.kick !== null ? smooth((T - c.kick) / 6) : 0;
+      return { shot: c, w, follow };
+    }
+    return null;
+  }
+
+  /** Jubel: Torschütze im Bild halten (0…1) */
+  celebration(T: number): { id: string; w: number } | null {
+    const f = this.focus;
+    if (!f || T < f.from || T > f.to) return null;
+    if (f.scene !== null && (this.tl.frameAt(T)?.scene ?? f.scene) !== f.scene) return null;
+    return { id: f.id, w: smooth((T - f.from) / 8) };
+  }
+
+  // ───────────────────────── Tor ─────────────────────────
+
+  private goal(e: MatchEvent, events: readonly MatchEvent[], players: readonly string[], schedule: (c: StageClip) => void): void {
+    const g = e.tick;
+    const side = e.side ?? this.sideOf(e.playerId!);
+    const scene = this.tl.frameAt(g)?.scene ?? null;
+    // Ende: Wiederanstoß (Schnitt) – sonst 6 s
+    const ko = events.find((x) => x.type === 'kickoff' && x.tick > g);
+    const end = ko ? ko.tick : g + 60;
+    // angegriffenes Tor aus dem Torschuss
+    let goalX = PL;
+    for (const f of this.tl.flights.values()) if (f.kind === 'shot' && f.result === 'goal' && Math.abs(f.t1 - g) <= 3) goalX = f.to[0] > PL / 2 ? PL : 0;
+    const p0 = this.tl.playerPos(e.playerId!, g, [0, 0]);
+    if (!p0) return;
+    const v0 = this.tl.playerVel(e.playerId!, g, [0, 0]);
+    // Torschütze: Richtung Eckfahne auf der Kameraseite (bzw. seiner Seite, wenn er weit außen steht)
+    const cy = Math.abs(p0[1] - PW / 2) < 14 ? PW - 6 : p0[1] < PW / 2 ? 6 : PW - 6;
+    const cx = goalX === PL ? PL - 9 : 9;
+    const dx = cx - p0[0], dy = cy - p0[1];
+    const dist = Math.hypot(dx, dy);
+    const run = Math.min(13, dist);
+    const target = clampPitch([p0[0] + (dx / (dist || 1)) * run, p0[1] + (dy / (dist || 1)) * run]);
+    const runT = Math.max(12, Math.round((run / 6.2) / TICK_S) + 4);
+    const arrive = g + 2 + runT;
+    const h = hashId(`${e.playerId}|${g}`);
+    this.paths.set(e.playerId!, { keys: [{ t: g, p: [p0[0], p0[1]], v: [v0[0], v0[1]] }, { t: arrive, p: target, v: [0, 0] }], release: end + 99, end, scene });
+    const toCam = yawTo(0, 1) + (h % 2 ? 0.35 : -0.35);
+    const first = h % 3 === 0 ? 'Point_Sky' : 'Cheer';
+    schedule({ id: e.playerId!, key: `cel${g}a`, clip: first, startTick: arrive - 1, yaw: toCam });
+    if (end - arrive > 26) schedule({ id: e.playerId!, key: `cel${g}b`, clip: first === 'Cheer' ? 'Point_Sky' : 'Cheer', startTick: arrive + 23, yaw: toCam });
+    this.focus = { id: e.playerId!, from: g + 4, to: end, scene };
+    // Mitspieler: die nächsten laufen zum Torschützen, die anderen bleiben stehen und jubeln
+    const mates: Array<{ id: string; d: number; p: V2; v: V2 }> = [];
+    const opps: Array<{ id: string; p: V2; v: V2 }> = [];
+    for (const id of players) {
+      if (id === e.playerId) continue;
+      const p = this.tl.playerPos(id, g, [0, 0]);
+      if (!p) continue;
+      const v = this.tl.playerVel(id, g, [0, 0]);
+      if (this.sideOf(id) === side) mates.push({ id, d: Math.hypot(p[0] - p0[0], p[1] - p0[1]), p: [p[0], p[1]], v: [v[0], v[1]] });
+      else opps.push({ id, p: [p[0], p[1]], v: [v[0], v[1]] });
+    }
+    mates.sort((a, b) => a.d - b.d);
+    let ring = 0;
+    for (const m of mates) {
+      const hm = hashId(`${m.id}|${g}`);
+      const stop = clampPitch([m.p[0] + m.v[0] * 0.35, m.p[1] + m.v[1] * 0.35]);
+      if (!this.isKeeper(m.id) && ring < 4 && m.d < 32) {
+        // Ring um den Torschützen (Lücke zur Kamera hin, damit er sichtbar bleibt)
+        const ang = Math.PI + (ring - 1.5) * 0.75 + (hm % 7) * 0.03;
+        const r = 1.3 + (ring % 2) * 0.5;
+        const slot = clampPitch([target[0] + Math.sin(ang) * r, target[1] + Math.cos(ang) * r]);
+        const start = g + 5 + ring * 3 + (hm % 4);
+        const len = Math.hypot(slot[0] - m.p[0], slot[1] - m.p[1]);
+        const t1 = Math.max(arrive + 2, start + Math.round(len / 6.4 / TICK_S) + 4);
+        this.paths.set(m.id, { keys: [{ t: g, p: m.p, v: m.v }, { t: start, p: stop, v: [0, 0] }, { t: t1, p: slot, v: [0, 0] }], release: end + 99, end, scene });
+        const face = yawTo(target[0] - slot[0], target[1] - slot[1]);
+        schedule({ id: m.id, key: `cel${g}m`, clip: hm % 2 ? 'Clap' : 'Cheer', startTick: t1, yaw: face });
+        ring++;
+      } else {
+        this.paths.set(m.id, { keys: [{ t: g, p: m.p, v: m.v }, { t: g + 7, p: stop, v: [0, 0] }], release: end + 99, end, scene });
+        if (hm % 5 < 3) schedule({ id: m.id, key: `cel${g}m`, clip: hm % 2 ? 'Cheer' : 'Clap', startTick: g + 8 + (hm % 6), yaw: yawTo(p0[0] - stop[0], p0[1] - stop[1]) });
+      }
+    }
+    for (const o of opps) {
+      const ho = hashId(`${o.id}|${g}`);
+      const stop = clampPitch([o.p[0] + o.v[0] * 0.4, o.p[1] + o.v[1] * 0.4]);
+      // Torwart: Hechtsprung läuft noch – erst danach stehen bleiben
+      const t0 = this.isKeeper(o.id) ? g + 14 : g + 8;
+      this.paths.set(o.id, { keys: [{ t: g, p: o.p, v: o.v }, { t: t0, p: stop, v: [0, 0] }], release: end + 99, end, scene });
+      if (ho % 3 !== 0) schedule({ id: o.id, key: `cel${g}o`, clip: 'Dejected', startTick: t0 + (ho % 8), yaw: yawTo(goalX - stop[0], PW / 2 - stop[1]) + Math.PI });
+    }
+  }
+
+  // ───────────────────────── Foul ─────────────────────────
+
+  private foul(e: MatchEvent, events: readonly MatchEvent[], schedule: (c: StageClip) => void): void {
+    const f = e.tick;
+    const off = e.playerId!, vic = e.otherId!;
+    const near = (x: MatchEvent) => Math.abs(x.tick - f) <= 1;
+    const card = events.some((x) => near(x) && (x.type === 'yellow' || x.type === 'red') && x.playerId === off);
+    const injury = events.some((x) => near(x) && x.type === 'injury' && x.playerId === vic);
+    const penalty = events.some((x) => near(x) && x.type === 'penalty');
+    const h = hashId(`${off}|${vic}|${f}`);
+    // Schwere: Karte/Verletzung/Elfmeter ⇒ hart (Fallen, liegen, aufstehen); sonst meist Stolpern, ab und zu ein leichter Fall
+    const hard = card || injury || penalty;
+    const fall = hard || h % 100 < 35;
+    const pv = this.tl.playerPos(vic, f, [0, 0]);
+    const po = this.tl.playerPos(off, f, [0, 0]);
+    if (!pv || !po) return;
+    const vv = this.tl.playerVel(vic, f, [0, 0]);
+    const run = Math.hypot(vv[0], vv[1]) > 0.5 ? yawTo(vv[0], vv[1]) : yawTo(pv[0] - po[0], pv[1] - po[1]);
+    // Täter: Grätsche (hart, im Lauf) bzw. Zweikampf im Stand, Kontakt genau im Foul-Tick
+    const toVic = yawTo(pv[0] - po[0], pv[1] - po[1]);
+    schedule({ id: off, key: `foul${f}o`, clip: hard && h % 3 !== 0 ? 'Soccer_Tackle' : 'Soccer_Tackle_1', startTick: f, contact: true, yaw: toVic });
+    if (!fall) {
+      // Stolpern: kurzer Ausfallschritt, dann weiter
+      schedule({ id: vic, key: `foul${f}v`, clip: 'Soccer_Trip', startTick: f - 1, exitT: 0.34, weight: 0.7, yaw: run });
+      return;
+    }
+    // Fallen (Soccer_Trip bis zum Liegen), liegen bleiben, aufstehen (zweite Hälfte der Grätsche: vom Boden hoch)
+    const lie = hard ? (injury ? 9 : 5) : 1;
+    const down = f + 12;               // liegt
+    const up = down + lie;              // steht auf (≈ 1,25 s)
+    const stand = up + 13;
+    schedule({ id: vic, key: `foul${f}v`, clip: 'Soccer_Trip', startTick: f - 1, exitT: 1.25 + lie * TICK_S, yaw: run });
+    schedule({ id: vic, key: `foul${f}u`, clip: 'Soccer_Tackle', startTick: up, clipStart: 1.45, exitT: 2.6, yaw: run });
+    // Opfer bleibt am Tatort (der Freistoß beginnt dort), Täter bleibt kurz stehen
+    const slide: V2 = clampPitch([pv[0] + vv[0] * 0.12, pv[1] + vv[1] * 0.12]);
+    this.paths.set(vic, { keys: [{ t: f, p: [pv[0], pv[1]], v: [vv[0], vv[1]] }, { t: f + 4, p: slide, v: [0, 0] }], release: Math.max(stand, f + 31), end: Math.max(stand, f + 31) + BLEND, scene: null });
+  }
+}

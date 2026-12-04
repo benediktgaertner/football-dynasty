@@ -11,6 +11,10 @@ import {
  * Je Tick 0,1 s Bewegungszeit, abgespielt in Echtzeit (100 ms je Tick, Tempo 2×/4× über den Raum).
  * Die Spieluhr läuft unabhängig davon schneller (1,5 s je Tick ⇒ ca. 3 min Echtzeit je Halbzeit).
  *
+ * Tore: Die Übertragung hält nicht an. Der Schuss fliegt bei allen Clients ohne Unterbrechung über die Linie;
+ * Jubel und Pause sind die Unterbrechung der Engine bis zum Wiederanstoß (60 Ticks ⇒ 6 s bei 1×). Clients,
+ * die mit Vorlauf hinter dem Server laufen (3D), zeigen den Jubel damit erst nach dem sichtbaren Treffer.
+ *
  * Die Engine rechnet im Gleichschritt mit der Anzeige: Was gezeigt wird, ist der aktuelle Zustand,
  * und jeder Eingriff (Taktik, Wechsel) wirkt ab dem nächsten Tick. Alle Clients bekommen denselben
  * Nachrichtenstrom ⇒ identische Partie für alle.
@@ -26,12 +30,6 @@ export type PresenterMessage =
 
 const FRAME_EVERY = 2; // jeder 2. Tick ⇒ 10 Bilder je Sekunde
 const HALFTIME_MS = 3000;
-/**
- * Torjubel: nach einem Tor hält die Übertragung kurz an (Jubelbild beim Client). Zusammen mit der
- * Unterbrechung der Engine bis zum Wiederanstoß (60 Ticks ⇒ 6 s) dauert die Sequenz ≈ 7,5 s Echtzeit.
- * Die Simulation selbst (Ticks, Zufall, Spieluhr) bleibt unverändert.
- */
-export const GOAL_HOLD_MS = 1500;
 
 export interface PresenterOptions {
   /** bereits verstrichene Echtzeit (bei Wiederaufnahme) – nur für die Anzeige */
@@ -47,7 +45,6 @@ export class Presenter {
   lastFrame: Snapshot;
   readonly released: MatchEvent[] = [];
   private pauseMs = 0;
-  private goalHold = 0;
   private acc = 0;
   private halftimeShown: boolean;
 
@@ -74,11 +71,6 @@ export class Presenter {
     const out: PresenterMessage[] = [];
     if (this.state === 'done') return out;
     this.realMs += dtMs;
-    if (this.goalHold > 0) {
-      this.goalHold -= dtMs;
-      if (this.goalHold > 0) return out;
-      this.acc = 0;
-    }
     if (this.state === 'pause') {
       this.pauseMs -= dtMs;
       if (this.pauseMs > 0) return out;
@@ -99,11 +91,10 @@ export class Presenter {
       }
       const before = this.released.length;
       this.release(out);
-      if (this.released.slice(before).some((e) => e.type === 'goal')) {
-        this.goalHold = GOAL_HOLD_MS;
+      // Tor: Bild genau im Tor-Tick (Ball hinter der Linie), damit jeder Client den Treffer sieht – ohne Anhalten
+      if (this.shownTick % FRAME_EVERY !== 0 && this.released.slice(before).some((e) => e.type === 'goal')) {
         this.lastFrame = this.engine.snapshot();
         out.push({ t: 'frame', s: this.lastFrame, scene: this.scene });
-        return out;
       }
       if (this.engine.isFinished) {
         this.state = 'done';

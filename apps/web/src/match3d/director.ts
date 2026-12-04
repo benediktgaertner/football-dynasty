@@ -5,7 +5,7 @@
  * Auswahl der Aktion nach Ballhöhe, Tempo, Körperausrichtung, starkem Fuß, Druck und Situation.
  */
 import * as THREE from 'three';
-import type { FlightInfo, Side } from '../lib/matchClient';
+import type { FlightInfo, MatchEvent, Side } from '../lib/matchClient';
 import type { Assets } from './assets';
 import { clipsForBuild } from './animation';
 import { clipInfoForBuild, rootAt, type ActionInfo, type BuildClipInfo } from './clipInfo';
@@ -13,6 +13,7 @@ import type { PlayerInstance } from './playerModel';
 import { hashId } from './appearance';
 import { LEAD_TICKS, TICK_S, type Timeline, type Touch } from './timeline';
 import { PL, PW } from './stadium';
+import { Staging, type StageClip } from './staging';
 
 /** längste Ausholbewegung vor dem Kontakt (s) – muss in den Vorlauf passen */
 const MAX_LEAD = (LEAD_TICKS - 1.5) * TICK_S;
@@ -33,6 +34,9 @@ export interface Scheduled {
   contact: [number, number, number];
   kind: string;
   flightId: number | null;
+  /** Ausblenden ab Clipzeit (s) statt des Clip-Ausstiegs; Gewicht 0…1 (Inszenierung) */
+  exitT?: number;
+  weight?: number;
 }
 
 export interface PlayerCtl {
@@ -58,22 +62,79 @@ export interface PlayerCtl {
   /** aktuell wirksame Aktion (für den Ball) */
   active: Scheduled | null;
   activeW: number;
+  /** Gangart: geglättetes Tempo für die Wahl der Laufschleife (träge, gegen Flackern bei kurzen Korrekturen) */
+  gait: number;
+  /** leicht geglättetes Tempo für das Abspieltempo (Schritt passt zum tatsächlichen Weg) */
+  rateS: number;
+  /** Sprint mit Hysterese: Zustand und weich eingeblendeter Anteil 0…1 */
+  sprinting: boolean;
+  sprintW: number;
 }
 
-const LOOPS_FWD: Array<[string, number]> = [['Walk', 1.126], ['Jog_Forward', 2.632], ['Run', 4.618], ['Sprint', 5.807]];
+/** Laufschleifen vorwärts, aufsteigend nach Tempo; das natürliche Tempo kommt aus clips.json (Standfuß) */
+const LOOPS_FWD = ['Walk', 'Jog_Forward', 'Run', 'Sprint'] as const;
+/**
+ * Gangart (Prüfstand: `record3d.mjs --gait`): Die Schleife folgt einem trägen Tempo (steigend 0,3 s, fallend 0,25 s),
+ * damit zwei schnelle Schritte zum Ball keinen Sprint auslösen. Sprint erst ab 5,6 m/s geglättet, zurück unter
+ * 4,9 m/s (Hysterese), weich über 0,35 s eingeblendet. Das Abspieltempo folgt dem tatsächlichen Tempo (0,12 s),
+ * begrenzt auf 0,6…1,5 – schnelle Läufe zeigen damit längere Schritte statt Trippeln.
+ */
+const GAIT_UP = 0.3, GAIT_DOWN = 0.25, RATE_TAU = 0.12, SPRINT_IN = 5.6, SPRINT_OUT = 4.9, RATE_MIN = 0.6, RATE_MAX = 1.5;
 
 function ang(a: number): number { while (a > Math.PI) a -= 2 * Math.PI; while (a < -Math.PI) a += 2 * Math.PI; return a; }
 const yawTo = (dx: number, dy: number) => Math.atan2(dx, dy);
 const smooth = (x: number) => (x <= 0 ? 0 : x >= 1 ? 1 : x * x * (3 - 2 * x));
 
+/** Messsonde der Fortbewegung (nur Prüfstand): Schrittfrequenz, Sprintwechsel, Rutschen des Standfußes */
+export interface GaitProbe {
+  frames: number;
+  /** Wechsel in den Sprint (Sprint-Gewicht steigt über 0,5) und Spielerzeit in s */
+  sprintEntries: number; playerSec: number;
+  /** Standfuß: Summe der Horizontalgeschwindigkeit (m/s) und Anzahl Messungen, getrennt nach Tempo (<3, 3–6, >6 m/s) */
+  slip: Array<[number, number]>;
+  /** Schritte je Sekunde und Schrittlänge (m) je Tempo-Klasse: [Summe Frequenz, Summe Länge, n] */
+  cadence: Array<[number, number, number]>;
+  /** kurze Sprints: Sprint-Phasen kürzer als 0,6 s */
+  shortSprints: number;
+}
+const TMP_V = new THREE.Vector3();
+
 export class Director {
   readonly players = new Map<string, PlayerCtl>();
+  /** Inszenierung von Tor, Foul und Ecke (Ereignisse über setEvents) */
+  readonly staging: Staging;
+  private events: readonly MatchEvent[] = [];
+  private readonly stageTmp: [number, number] = [0, 0];
+  private readonly stageTmp2: [number, number] = [0, 0];
+  /** Prüfstand: Messsonde einschalten (null = aus, keine Kosten) */
+  probe: GaitProbe | null = null;
+  private probeState = new Map<string, { sprint: boolean; since: number; feet: [number, number, number, number, number, number] | null; minH: number }>();
   private byFlightStart = new Map<number, Scheduled>();
   private byFlightEnd = new Map<number, { s: Scheduled; known: number }>();
   private scheduledKeys = new Set<string>();
   private ballAt: [number, number, number] = [PL / 2, PW / 2, 0];
 
-  constructor(private a: Assets, private tl: Timeline) {}
+  constructor(private a: Assets, private tl: Timeline) {
+    this.staging = new Staging(tl, (id) => this.players.get(id)?.side ?? null, (id) => this.players.get(id)?.keeper ?? false);
+  }
+
+  /** freigegebene Spielereignisse (Tor, Foul, Karte, Ecke …) für die Inszenierung */
+  setEvents(ev: readonly MatchEvent[]): void { this.events = ev; }
+
+  /** Clip der Inszenierung einplanen (fester Beginn statt Kontakt-Tick) */
+  private stageClip(sc: StageClip): void {
+    const c = this.players.get(sc.id);
+    if (!c || this.scheduledKeys.has(sc.key)) return;
+    this.scheduledKeys.add(sc.key);
+    if (sc.contact) { const s = this.schedule(c, sc.key, sc.clip, sc.startTick, sc.yaw, 'stage', null); if (s) { s.exitT = sc.exitT; s.weight = sc.weight; } return; }
+    const info = c.info.actions.get(sc.clip);
+    if (!info || !this.act(c, sc.clip)) return;
+    const clipStart = sc.clipStart ?? 0;
+    const s: Scheduled = { key: sc.key, clip: sc.clip, info, startTick: sc.startTick, clipStart, contactTick: sc.startTick, yaw: sc.yaw, contact: [c.pos[0], c.pos[1], 0], kind: 'stage', flightId: null, exitT: sc.exitT, weight: sc.weight };
+    // noch nicht begonnene, sich überschneidende Aktionen desselben Spielers verwerfen
+    c.scheduled = c.scheduled.filter((o) => o.startTick < sc.startTick - 1 || o.kind === 'stage');
+    c.scheduled.push(s);
+  }
 
   add(id: string, side: Side, keeper: boolean, inst: PlayerInstance, scale: number): PlayerCtl {
     const info = clipInfoForBuild(this.a, inst.build);
@@ -83,6 +144,7 @@ export class Director {
       id, side, keeper, inst, scale, info, mixer, acts: new Map(), foot: h % 100 < 22 ? 'L' : 'R',
       pos: [PL / 2, PW / 2], vel: [0, 0], speed: 0, yaw: side === 'home' ? Math.PI / 2 : -Math.PI / 2, phase: (h % 997) / 997,
       visible: true, scheduled: [], offset: [0, 0], holding: false, lastT: -1, active: null, activeW: 0,
+      gait: 0, rateS: 0, sprinting: false, sprintW: 0,
     };
     this.players.set(id, ctl);
     return ctl;
@@ -259,6 +321,7 @@ export class Director {
         this.planReceive(c, t, f && (f.target === t.id || t.kind !== 'control') ? f : null);
       }
     }
+    this.staging.ingest(this.events, T, horizon, [...this.players.keys()], (sc) => this.stageClip(sc));
     // Torwart bei Toren: Hechtsprung in die Ecke, der Ball geht vorbei (kein Kontakt)
     for (const f of this.tl.flights.values()) {
       if (f.kind !== 'shot' || f.result !== 'goal' || !f.target || f.t1 < T - 2 || f.t1 > horizon) continue;
@@ -289,20 +352,31 @@ export class Director {
       c.visible = !!p;
       if (!p) continue;
       this.tl.playerVel(c.id, T, c.vel);
+      // Inszenierung (Jubel, Foulopfer): eigene Bahn, Tempo aus der Bahn
+      if (this.staging.pos(c.id, T, p, this.stageTmp)) {
+        const a0 = this.tl.playerPos(c.id, T - 1, [0, 0]), b0 = this.tl.playerPos(c.id, T + 1, [0, 0]);
+        const okA = this.staging.pos(c.id, T - 1, a0, this.stageTmp2);
+        const ax = okA ? this.stageTmp2[0] : this.stageTmp[0], ay = okA ? this.stageTmp2[1] : this.stageTmp[1];
+        const okB = this.staging.pos(c.id, T + 1, b0, this.stageTmp2);
+        const bx = okB ? this.stageTmp2[0] : this.stageTmp[0], by = okB ? this.stageTmp2[1] : this.stageTmp[1];
+        c.vel[0] = (bx - ax) / ((okA ? 1 : 0) + (okB ? 1 : 0) || 1) / TICK_S; c.vel[1] = (by - ay) / ((okA ? 1 : 0) + (okB ? 1 : 0) || 1) / TICK_S;
+        p[0] = this.stageTmp[0]; p[1] = this.stageTmp[1];
+      }
       const dtT = c.lastT < 0 ? 0 : Math.max(-2, Math.min(4, T - c.lastT));
       c.lastT = T;
       const dt = dtT * TICK_S;
       c.speed = Math.hypot(c.vel[0], c.vel[1]);
 
       // aktive Aktion
-      c.scheduled = c.scheduled.filter((s) => T < s.startTick + (s.info.exitT - s.clipStart + FADE_OUT) / TICK_S);
+      c.scheduled = c.scheduled.filter((s) => T < s.startTick + ((s.exitT ?? s.info.exitT) - s.clipStart + FADE_OUT) / TICK_S);
       let act: Scheduled | null = null; let aw = 0; let at = 0;
       for (const s of c.scheduled) {
         if (T < s.startTick) continue;
         const tl = s.clipStart + (T - s.startTick) * TICK_S;
         const fi = smooth((T - s.startTick) * TICK_S / FADE_IN);
-        const fo = tl > s.info.exitT ? 1 - smooth((tl - s.info.exitT) / FADE_OUT) : 1;
-        const w = Math.min(fi, fo);
+        const ex = s.exitT ?? s.info.exitT;
+        const fo = tl > ex ? 1 - smooth((tl - ex) / FADE_OUT) : 1;
+        const w = Math.min(fi, fo) * (s.weight ?? 1);
         if (w > aw) { act = s; aw = w; at = Math.min(s.info.duration - 0.001, tl); }
       }
       c.active = act; c.activeW = aw;
@@ -332,18 +406,31 @@ export class Director {
       const fwd = c.vel[0] * sn + c.vel[1] * cs;      // entlang Blickrichtung
       const left = c.vel[0] * cs - c.vel[1] * sn;     // positiv = nach links (Modell +X)
       const s = c.speed;
+      // Gangart glätten (nur vorwärts in der Zeit; nach Sprüngen/Schnitten direkt übernehmen)
+      if (dtT > 0 && dtT < 4) {
+        c.gait += (s - c.gait) * (1 - Math.exp(-dt / (s > c.gait ? GAIT_UP : GAIT_DOWN)));
+        c.rateS += (s - c.rateS) * (1 - Math.exp(-dt / RATE_TAU));
+        if (!c.sprinting && c.gait > SPRINT_IN) c.sprinting = true;
+        else if (c.sprinting && c.gait < SPRINT_OUT) c.sprinting = false;
+        c.sprintW = Math.max(0, Math.min(1, c.sprintW + (c.sprinting ? dt / 0.35 : -dt / 0.3)));
+      } else if (dtT !== 0) { c.gait = s; c.rateS = s; c.sprinting = s > SPRINT_IN; c.sprintW = c.sprinting ? 1 : 0; }
+      const nat = (n: string) => (c.info.loops.get(n)?.speed ?? 0) * c.scale;
+      const vRun = nat('Run');
+      // Tempo für die Schleifenwahl: bis Run das geglättete Tempo, darüber nur mit (weichem) Sprint-Anteil
+      const sb = c.gait <= vRun ? c.gait : vRun + (c.gait - vRun) * c.sprintW;
       const wF = s < 0.05 ? 1 : Math.max(0, fwd / s) ** 2;
       const wB = s < 0.05 ? 0 : Math.max(0, -fwd / s) ** 2;
       const wL = s < 0.05 ? 0 : Math.max(0, left / s) ** 2;
       const wR = s < 0.05 ? 0 : Math.max(0, -left / s) ** 2;
-      const moving = smooth((s - 0.15) / 0.7);
+      const moving = smooth((c.rateS - 0.15) / 0.7);
       const weights = new Map<string, number>();
       const add = (n: string, w: number) => { if (w > 0.001) weights.set(n, (weights.get(n) ?? 0) + w); };
-      // vorwärts: Geschwindigkeitsstufen
-      const fwdSet = carrier === c.id && s > 1.2 && s < 3.8 ? LOOPS_FWD.map(([n, v]) => (n === 'Jog_Forward' ? ['Dribble', 2.789] as [string, number] : [n, v] as [string, number])) : LOOPS_FWD;
+      // vorwärts: Geschwindigkeitsstufen (Ballführender im Trab: Dribbling statt Jog)
+      const dribbling = carrier === c.id && sb > 1.2 && sb < 3.8;
+      const fwdSet: Array<[string, number]> = LOOPS_FWD.map((n) => (n === 'Jog_Forward' && dribbling ? ['Dribble', nat('Dribble')] : [n, nat(n)]));
       let natural = 0;
       {
-        const sp = Math.max(fwdSet[0]![1], Math.min(fwdSet[fwdSet.length - 1]![1], s));
+        const sp = Math.max(fwdSet[0]![1], Math.min(fwdSet[fwdSet.length - 1]![1], sb));
         for (let i = 0; i < fwdSet.length; i++) {
           const [n, v] = fwdSet[i]!;
           const lo = i > 0 ? fwdSet[i - 1]![1] : -Infinity, hi = i < fwdSet.length - 1 ? fwdSet[i + 1]![1] : Infinity;
@@ -354,21 +441,26 @@ export class Director {
           if (w > 0) { add(n, w * wF * moving); natural += w * wF * v; }
         }
       }
-      const side = c.keeper ? 'Goalkeeper_Sidestep' : s > 3.2 ? 'Jog_Strafe_Left' : 'Jockey';
-      add(side, wL * moving); natural += wL * (c.keeper ? 2.354 : s > 3.2 ? 3.01 : 2.354);
-      add(c.keeper ? 'Goalkeeper_Sidestep_M' : s > 3.2 ? 'Jog_Strafe_Right' : 'Jockey_M', wR * moving); natural += wR * (s > 3.2 && !c.keeper ? 2.398 : 2.354);
-      add('Jog_Backward', wB * moving); natural += wB * 2.38;
+      const fast = sb > 3.2;
+      const side = c.keeper ? 'Goalkeeper_Sidestep' : fast ? 'Jog_Strafe_Left' : 'Jockey';
+      add(side, wL * moving); natural += wL * nat(side);
+      const sideR = c.keeper ? 'Goalkeeper_Sidestep_M' : fast ? 'Jog_Strafe_Right' : 'Jockey_M';
+      add(sideR, wR * moving); natural += wR * nat(sideR);
+      add('Jog_Backward', wB * moving); natural += wB * nat('Jog_Backward');
+      natural *= moving; // gleiche Gewichte wie die Schleifen (ohne Stand)
       // Stand: Torwart in Bereitschaft, Ballführender unter Druck schirmt ab
       const near = carrier === c.id ? this.nearestOpp(c) : 99;
       const idle = c.keeper && Math.abs(this.ballAt[0] - (c.side === 'home' ? 0 : PL)) < 45 ? 'GK_Ready' : carrier === c.id && near < 2.5 ? 'Shield' : 'Idle';
       add(idle, 1 - moving);
-      // Zyklus: gemeinsame Phase, Tempo aus echter Geschwindigkeit / natürlicher Clipgeschwindigkeit
+      // Zyklus: gemeinsame Phase; Abspieltempo = tatsächliches Tempo / natürliches Tempo der gemischten Schleifen
       let cyc = 0, wsum = 0;
-      for (const [n, w] of weights) { const li = c.info.loops.get(n); if (li && li.speed > 0) { cyc += li.duration * w; wsum += w; } }
+      // (Dribble enthält zwei Schrittzyklen und läuft mit halber Phase)
+      for (const [n, w] of weights) { const li = c.info.loops.get(n); if (li && li.speed > 0.05) { cyc += (n === 'Dribble' ? li.duration / 2 : li.duration) * w; wsum += w; } }
       if (wsum > 0.01) {
         cyc /= wsum;
-        const rate = natural > 0.1 ? Math.max(0.55, Math.min(1.8, s / (natural / Math.max(0.01, wsum)))) : 1;
+        const rate = natural > 0.1 ? Math.max(RATE_MIN, Math.min(RATE_MAX, c.rateS / (natural / wsum))) : 1;
         c.phase = (c.phase + (dt * rate) / cyc + 10) % 1;
+        if (this.probe) this.lastCycle.set(c.id, { rate, cyc });
       }
       const locoW = 1 - aw;
       for (const [n, a] of c.acts) {
@@ -377,7 +469,7 @@ export class Director {
         const w = (weights.get(n) ?? 0) * locoW;
         a.setEffectiveWeight(w);
         if (w > 0) {
-          const ph = li.speed > 0 ? (n === 'Dribble' ? c.phase * 0.5 : c.phase) + li.phase0 : (T * TICK_S) / li.duration + (hashId(c.id) % 100) / 100;
+          const ph = li.speed > 0.05 ? (n === 'Dribble' ? c.phase * 0.5 : c.phase) + li.phase0 : (T * TICK_S) / li.duration + (hashId(c.id) % 100) / 100;
           a.time = (((ph % 1) + 1) % 1) * li.duration;
         }
       }
@@ -411,8 +503,42 @@ export class Director {
       root.visible = c.visible;
       root.position.set(p[0] + c.offset[0] - PL / 2, 0, p[1] + c.offset[1] - PW / 2);
       root.rotation.y = c.yaw;
+      if (this.probe && dt > 0) this.measure(c, dt, T);
     }
   }
+
+  private measure(c: PlayerCtl, dt: number, T: number): void {
+    const pr = this.probe!;
+    let st = this.probeState.get(c.id);
+    if (!st) { st = { sprint: false, since: T, feet: null, minH: 1 }; this.probeState.set(c.id, st); }
+    pr.playerSec += dt;
+    const sw = c.acts.get('Sprint')?.getEffectiveWeight() ?? 0;
+    if (!st.sprint && sw > 0.5) { st.sprint = true; st.since = T; pr.sprintEntries++; }
+    else if (st.sprint && sw < 0.3) { st.sprint = false; if ((T - st.since) * TICK_S < 0.6) pr.shortSprints++; }
+    if (c.activeW > 0.05) { st.feet = null; return; }
+    c.inst.root.updateMatrixWorld(true);
+    const l = c.inst.bones.get('LeftToeBase') ?? c.inst.bones.get('LeftFoot');
+    const r = c.inst.bones.get('RightToeBase') ?? c.inst.bones.get('RightFoot');
+    if (!l || !r) return;
+    l.getWorldPosition(TMP_V); const lx = TMP_V.x, ly = TMP_V.y, lz = TMP_V.z;
+    r.getWorldPosition(TMP_V); const rx = TMP_V.x, ry = TMP_V.y, rz = TMP_V.z;
+    const cls = c.speed < 3 ? 0 : c.speed < 6 ? 1 : 2;
+    if (st.feet && c.speed > 0.8) {
+      const [plx, ply, plz, prx, pry, prz] = st.feet;
+      st.minH = Math.min(st.minH + dt * 0.02, ly, ry);
+      // Standfuß = der tiefere Fuß, wenn er höchstens 2,5 cm über dem tiefsten Wert liegt
+      const stanceL = ly <= ry && ly < st.minH + 0.025, stanceR = ry < ly && ry < st.minH + 0.025;
+      const v = stanceL ? Math.hypot(lx - plx, lz - plz) / dt : stanceR ? Math.hypot(rx - prx, rz - prz) / dt : -1;
+      if (v >= 0) { pr.slip[cls]![0] += v; pr.slip[cls]![1]++; }
+      void ply; void pry;
+      // Schrittfrequenz aus dem Abspieltempo: 2 Schritte je Zyklus
+      const cyc = this.lastCycle.get(c.id);
+      if (cyc) { const f = cyc.rate * 2 / cyc.cyc; const dbg = (pr as GaitProbe & { dbg?: unknown[] }).dbg; if (dbg && f > 7 && dbg.length < 15) dbg.push({ id: c.id, ...cyc, s: c.speed, T }); pr.cadence[cls]![0] += f; pr.cadence[cls]![1] += c.speed / f; pr.cadence[cls]![2]++; }
+    }
+    st.feet = [lx, ly, lz, rx, ry, rz];
+    pr.frames++;
+  }
+  private lastCycle = new Map<string, { rate: number; cyc: number }>();
 
   private cameFromShotOrCross(tick: number): boolean {
     const f = this.tl.lastFlightBefore(tick + 0.5, 12);

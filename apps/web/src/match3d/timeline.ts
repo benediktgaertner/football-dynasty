@@ -87,6 +87,24 @@ export class Timeline {
     return out;
   }
 
+  /**
+   * Größter Sprung (m) beim Szenenwechsel bis T (Spieler außer `skip`, Ball) – 0 ohne Wechsel.
+   * Kleine Wechsel (alle laufen sichtbar weiter) brauchen keine Abblende.
+   */
+  sceneJump(T: number, skip: (id: string) => boolean): number {
+    const i = this.index(T);
+    if (i <= 0) return 0;
+    const a = this.frames[i - 1]!, b = this.frames[i]!;
+    if (a.scene === b.scene) return 0;
+    let m = Math.hypot(a.s.ball[0] - b.s.ball[0], a.s.ball[1] - b.s.ball[1]);
+    for (const p of b.s.players) {
+      if (skip(p[0])) continue;
+      const q = find(a.s, p[0]);
+      if (q) m = Math.max(m, Math.hypot(q[0] - p[1], q[1] - p[2]));
+    }
+    return m;
+  }
+
   /** Geschwindigkeit (m/s) aus der Positionsänderung um T */
   playerVel(id: string, T: number, out: [number, number] = [0, 0]): [number, number] {
     const a = this.playerPos(id, T - 1, [0, 0]), b = this.playerPos(id, T + 1, [0, 0]);
@@ -137,6 +155,23 @@ export class Timeline {
     return best;
   }
 
+  /**
+   * Abspielfaktor für Torschüsse bei 2×/4×: die letzte Flugphase läuft höchstens in Echtzeit, damit der Treffer
+   * erkennbar bleibt (weiche Rampe, kein Sprung). Aufgeholt wird danach in der Unterbrechung bis zum Wiederanstoß.
+   */
+  goalSlow(T: number, tempo: number): number {
+    if (tempo <= 1.01) return 1;
+    let w = 0;
+    for (const f of this.flights.values()) {
+      if (f.kind !== 'shot' || f.result !== 'goal') continue;
+      const a = f.t0 - 3, b = f.t1 + 3;
+      if (T < a || T > b) continue;
+      const ramp = Math.min(1, (T - a) / 3, (b - T) / 3);
+      w = Math.max(w, ramp);
+    }
+    return 1 - w * (1 - 1 / tempo);
+  }
+
   touchesIn(t0: number, t1: number): Touch[] {
     const out: Touch[] = [];
     for (const t of this.touches) if (t.tick >= t0 && t.tick <= t1) out.push(t);
@@ -183,15 +218,21 @@ export class RenderClock {
       if (dt > 5 && dk > 0 && dk <= 4) rates.push(dk / dt);
     }
     if (rates.length >= 3) { rates.sort((a, b) => a - b); this.rate = rates[rates.length >> 1]!; }
-    const ext = Math.min(2, Math.max(0, (now - last.at) * this.rate));
-    const target = last.s.tick + ext - lead;
+    const missing = Math.max(0, (now - last.at) * this.rate);
+    const ext = Math.min(2, missing);
+    // Server pausiert (Halbzeit, Verbindungsstocken): Vorlauf aufbrauchen und bis zum letzten Bild weiterspielen,
+    // statt einige Ticks davor stehen zu bleiben (sonst friert z. B. ein Schuss kurz vor der Linie ein)
+    const drain = Math.max(0, missing - 2);
+    const target = last.s.tick + ext - Math.max(0, lead - drain);
     const dt = this.lastNow ? Math.min(250, now - this.lastNow) : 0;
     this.lastNow = now;
-    if (this.tick < 0 || Math.abs(target - this.tick) > 40) { this.tick = Math.max(f[0]!.s.tick, target); return this.tick; }
+    if (this.tick < 0 || Math.abs(target - this.tick) > 90) { this.tick = Math.max(f[0]!.s.tick, target); return this.tick; }
     const err = target - this.tick;
-    const gain = Math.max(0.25, Math.min(2.5, 1 + err * 0.15));
+    // dahinter: aufholen (bis 3-fach); davor: weich abbremsen und warten – nie rückwärts springen
+    let gain = err >= 0 ? Math.min(3, 1 + err * 0.15) : Math.max(0, 1 + err * 0.5);
+    if (this.slow < 0.999) gain = Math.min(gain, 1); // Zeitlupe wirkt voll, aufgeholt wird danach
     this.tick += dt * this.rate * gain * this.slow;
-    if (this.tick > target + 0.5) this.tick = target + 0.5;
+    this.tick = Math.min(this.tick, last.s.tick + Math.min(ext, 0.5)); // nicht über das neueste Bild hinaus
     return this.tick;
   }
 
