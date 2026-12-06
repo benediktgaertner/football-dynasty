@@ -287,6 +287,35 @@ describe('KI-Fangesangpool: Auswahl je Partie (aiMatchSubset)', async () => {
     for (const n of used.values()) expect(n).toBeGreaterThan(30); // jeder Gesang regelmäßig dabei
     expect(same / 399).toBeLessThan(0.35); // im Schnitt < 35 % Überschneidung mit der vorherigen Partie
   });
+  it('KI gegen KI, kleiner Pool (4–8, z. B. 6 wie im E2E-Testpool): trotzdem getrennt, je Seite 2–4', () => {
+    // Ursache des wackligen E2E-Tests: Pool 6, Heim zog 4 ⇒ nur 2 freie, Gäste zogen trotzdem 3–4 (≈ 1/3 der Partien)
+    for (const n of [4, 5, 6, 7, 8]) {
+      const small = Array.from({ length: n }, (_, i) => ({ id: `ai_host_chant_${i + 1}`, mood: 'support' }));
+      const sizes = new Set<number>();
+      for (let i = 0; i < 1500; i++) {
+        const h = aiMatchSubset(small, `home-noanthem-ai-${1765000000000 + i}:home`, [], 2);
+        const a = aiMatchSubset(small, `home-noanthem-ai-${1765000000000 + i}:away`, h.map((x) => x.id));
+        for (const s of [h, a]) { expect(s.length).toBeGreaterThanOrEqual(2); expect(s.length).toBeLessThanOrEqual(4); sizes.add(s.length); }
+        expect(a.filter((x) => h.some((y) => y.id === x.id)), `n=${n} i=${i}`).toEqual([]);
+      }
+      if (n >= 6) expect([...sizes].sort()).toEqual([2, 3, 4]); // Auswahl bleibt abwechslungsreich
+    }
+  });
+  it('großer Pool: Reserve/Obergrenze ändern die bisherige Auswahl nicht (laufende Partien behalten ihre Gesänge)', () => {
+    for (let i = 0; i < 300; i++) {
+      const h = aiMatchSubset(pool, `fx-${i}:home`);
+      expect(aiMatchSubset(pool, `fx-${i}:home`, [], 2)).toEqual(h);
+    }
+  });
+  it('Pool zu klein für zwei getrennte Blöcke (< 4): Gäste nehmen so wenige gemeinsame wie möglich', () => {
+    const three = [{ id: 'a', mood: 'support' }, { id: 'b', mood: 'support' }, { id: 'c', mood: 'support' }];
+    for (let i = 0; i < 200; i++) {
+      const h = aiMatchSubset(three, `p-${i}:home`, [], 2);
+      const a = aiMatchSubset(three, `p-${i}:away`, h.map((x) => x.id));
+      expect(h.length).toBe(2); expect(a.length).toBe(2);
+      expect(a.filter((x) => h.some((y) => y.id === x.id)).length).toBe(1);
+    }
+  });
   it('kleiner Pool / nur Spott: keine Endlosschleife, nie mehr als vorhanden', () => {
     expect(aiMatchSubset([], 'x')).toEqual([]);
     expect(aiMatchSubset([{ id: 'a', mood: 'taunt' }], 'x').length).toBe(1);

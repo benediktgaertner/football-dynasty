@@ -54,4 +54,28 @@ describe('MatchSound.setChants ist idempotent (keine Neuauswahl bei erneutem Auf
     expect(s.songs.home.length).toBeGreaterThanOrEqual(2);
     expect(s.songs.home.filter((x) => s.songs.away.some((y) => y.id === x.id))).toEqual([]); // Heim/Gast ohne gemeinsame Gesänge
   });
+  it('KI gegen KI mit kleinem Liga-Pool (6 Gesänge wie im E2E-Testpool): Heim und Gäste nie gemeinsam', async () => {
+    const { MatchSound } = await import('./fanAudio');
+    const host = Array.from({ length: 6 }, (_, i) => ({ id: `ai_host_chant_${i + 1}`, category: 'chant' as const, name: `chant_${i + 1}.mp3`, url: `/x/${i}.mp3`, duration: 7 }));
+    for (let i = 0; i < 120; i++) {
+      const s = new MatchSound((p) => p, '/none/manifest.json', { seed: `home-noanthem-ai-${1765000000000 + i}`, hostAudio: Promise.resolve(host) });
+      s.setChants([], []);
+      await s.ready;
+      for (const side of ['home', 'away'] as const) { expect(s.songs[side].length).toBeGreaterThanOrEqual(2); expect(s.songs[side].length).toBeLessThanOrEqual(4); }
+      expect(s.songs.home.filter((x) => s.songs.away.some((y) => y.id === x.id)).map((x) => x.id), `Partie ${i}`).toEqual([]);
+    }
+  });
+  it('Gästeverein mit eigenen Uploads: Heim-KI nutzt den kleinen Pool ohne Reserve', async () => {
+    const { MatchSound } = await import('./fanAudio');
+    const host = Array.from({ length: 5 }, (_, i) => ({ id: `ai_host_chant_${i + 1}`, category: 'chant' as const, name: `chant_${i + 1}.mp3`, url: `/x/${i}.mp3`, duration: 7 }));
+    const sizes = new Set<number>();
+    for (let i = 0; i < 60; i++) {
+      const s = new MatchSound((p) => p, '/none/manifest.json', { seed: `fx-${i}`, hostAudio: Promise.resolve(host) });
+      s.setChants([], [c('u1'), c('u2')]);
+      await s.ready;
+      sizes.add(s.songs.home.length);
+      for (const x of s.songs.away) expect(x.mood).toBe('upload');
+    }
+    expect(Math.max(...sizes)).toBeGreaterThan(3); // ohne KI-Gegner keine Reserve ⇒ bis zu 4 Gesänge
+  });
 });

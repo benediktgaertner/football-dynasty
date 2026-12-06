@@ -235,7 +235,8 @@ test.describe('KI-Fankurve (echte Stadionaufnahmen)', () => {
     const rec = await record(page, 25_000);
     const s = rec[rec.length - 1]!.s;
     const last = rec[rec.length - 1]!.m;
-    // KI-Fanlager: je Seite 2–4 Gesänge aus dem ganzen KI-Pool (14), Heim und Gäste ohne gemeinsame Gesänge
+    // KI-Fanlager: je Seite 2–4 Gesänge aus dem ganzen KI-Pool (Testpool e2e/host-audio: 6 Gesänge), Heim und Gäste ohne gemeinsame Gesänge
+    // (Heim lässt dem Gästeblock mindestens 2 übrig – sonst überschnitten sich die Blöcke in ≈ 1/3 der Partien)
     for (const side of ['home', 'away'] as const) {
       expect(s.songs[side].length).toBeGreaterThanOrEqual(2);
       expect(s.songs[side].length).toBeLessThanOrEqual(4);
