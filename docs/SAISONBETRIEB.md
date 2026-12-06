@@ -364,7 +364,8 @@ Grundlage ist `docs/Football_Dynasty_Fanstimmung_Audio_Matrix_V2.xlsx`. Sie wird
   (`scripts/chant-normalize.py <quelle> <ziel>`), damit die Lautstärkeverhältnisse gleich bleiben.
 - Nicht übernommen: Fangesang_KI_4–7 (identisch mit bestehenden Gesängen). Fangesang_KI_8–10 sind als „Stadiongesang 1–3“ enthalten (Sounddogs.com, Nutzungsrecht vom Inhaber bestätigt).
 - Auswahl: `aiMatchSubset` (fanMood.ts) – je Partie und KI-Fanlager 2–4 Gesänge, mindestens 2 ohne Spott, Seed = Partie-ID + Seite
-  (gleich auf allen Geräten und nach Reconnect). KI gegen KI: Gästeblock ohne die Gesänge des Heimblocks.
+  (gleich auf allen Geräten und nach Reconnect). KI gegen KI: Gästeblock ohne die Gesänge des Heimblocks; der Heimblock lässt
+  dafür mindestens 2 Gesänge übrig. Ab 4 Gesängen im Pool sind beide Blöcke immer getrennt, bei kleinerem Pool so wenig gemeinsam wie möglich.
 - Vereine mit eigenen Uploads: unverändert (eigene Gesänge, bisherige Teilmenge). Häufigkeit, Pausen, Übergänge, Lautstärke: unverändert.
 - Neue Datei hinzufügen: normalisieren, ins Verzeichnis legen, Eintrag im Manifest (id `ai_…`, mood `support` oder `taunt`).
 

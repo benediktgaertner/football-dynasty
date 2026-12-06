@@ -18,7 +18,7 @@ import { mixer, type Track } from './audioMixer';
 import { CrowdEnvelope, situationOf, type PlayState, type Situation } from './crowdModel';
 import { buildLibrary, loadCrowdLibrary, type CrowdCategory, type CrowdFile, type CrowdLibrary } from './crowdLibrary';
 import { HomeDisapproval, type Disapproval } from './homeDisapproval';
-import { CHANT_RELEASE, EVENTS, FanScheduler, MoodTrend, PARAMS, aiMatchSubset, levelToIntensity, matchSubset, pickEventReaction, type CrowdRule, type CrowdTrigger, type MoodRow, type MoodValues, type ReactionKind } from './fanMood';
+import { AI_SUBSET, CHANT_RELEASE, EVENTS, FanScheduler, MoodTrend, PARAMS, aiMatchSubset, levelToIntensity, matchSubset, pickEventReaction, type CrowdRule, type CrowdTrigger, type MoodRow, type MoodValues, type ReactionKind } from './fanMood';
 import type { AudioRef } from './matchClient';
 
 export interface ChantRef extends AudioRef { signature?: boolean }
@@ -184,8 +184,10 @@ export class MatchSound {
       for (const side of ['home', 'away'] as const) {
         const own: Song[] = this.uploads[side].map((c) => ({ id: c.id, url: this.url(c.path!), volume: c.volume, mood: 'upload', title: c.name }));
         // eigene Uploads: wie bisher; KI-Fanlager: 2–4 Gesänge aus dem ganzen KI-Pool, möglichst ohne die des Gegners
+        // (Heim lässt dem KI-Gästeblock mindestens 2 Gesänge übrig, Gäste meiden die des Heimblocks)
         this.songs[side] = own.length ? matchSubset(own, `${seed}:${side}`)
-          : aiMatchSubset(ai, `${seed}:${side}`, side === 'away' ? this.songs.home.map((s) => s.id) : []);
+          : side === 'home' ? aiMatchSubset(ai, `${seed}:home`, [], this.uploads.away.length ? 0 : AI_SUBSET.min)
+          : aiMatchSubset(ai, `${seed}:away`, this.songs.home.map((s) => s.id));
         for (const s of this.songs[side]) void mixer.load(s.url); // nur die ausgewählten Dateien laden/dekodieren
       }
     });
