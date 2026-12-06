@@ -20,6 +20,9 @@ import { fanSetup } from './crowd';
 import { buildStadium, PL, PW } from './stadium';
 import { LEAD_TICKS, RenderClock, Timeline, type FrameSource } from './timeline';
 import { TvCamera, type TvInput } from './tvCamera';
+import { loadKit } from './stadiumKit';
+import { loadFanMeshes } from './fans3d';
+import { IntroScript, type IntroMember, type IntroPose, type IntroShot } from './intro';
 
 export interface View3DStats {
   fps: number; tick: number; players: number; drawCalls: number; triangles: number; lead: number; tps: number;
@@ -43,12 +46,22 @@ export interface View3DHandle {
   now: (() => number) | null;
   /** Prüfstand: Einlauf-Schwenk an dieser Stelle (0…1) zeigen (null = nach Uhr) */
   panAt: number | null;
+  /** Prüfstand: Einstieg (Totale, Tunnel, Aufstellung, Übergang) an dieser Stelle in s zeigen (null = nach Uhr) */
+  introAt: number | null;
   /** Prüfstand: Zustand des letzten Bildes (Ball, Kamera, Abblendung) */
   probe: { ball: [number, number, number]; mode: string; cam: [number, number, number]; fade: number; latest: number; pan: number;
     /** größte Spielerbewegung seit dem letzten Bild (m) und Szenenwechsel in diesem Bild */
-    step?: number; stepId?: string | null; cut?: 'big' | 'small' | null };
+    step?: number; stepId?: string | null; cut?: 'big' | 'small' | null;
+    /** laufender Flug (Ballweg) und Spielzeit des Bildes */
+    flight?: import('../lib/matchClient').FlightInfo | null; T?: number;
+    /** Einstieg ab „Spiel starten“: Abschnitt und Zeit (s); null = Spiel läuft */
+    intro?: { phase: string; t: number; total: number } | null;
+    /** letzter Netztreffer (Uhrzeit s, Tor 0 = links/1 = rechts) */
+    net?: { t: number; goal: number; strength: number } | null };
   /** Prüfstand: Zuschauer (Auslastung, Gästeblock, Choreo) */
   crowd: import('./crowd').CrowdStats;
+  /** Prüfstand: Stadiontyp, Rasenprofil, Baukasten (Tore/Architektur) und 3D-Fans */
+  stadium?: { type: number; name: string; pitch: import('./pitchProfile').PitchProfile; kit: import('./stadium').Stadium['kitInfo'] };
 }
 
 export interface MatchView3DProps {
@@ -73,7 +86,11 @@ export interface MatchView3DProps {
   onEvent?: (e: MatchEvent) => void;
   /** 3D nicht verfügbar (kein WebGL, Modelle fehlen) */
   onError?: () => void;
-  /** Einlauf läuft (Wanduhr-ms): Choreo-Szenen und Kameraschwenk in den letzten Sekunden bis zum Anpfiff */
+  /**
+   * Einlauf läuft (Wanduhr-ms, Date.now(); Prüfstand mit eigener Uhr: deren ms): Einstieg in 3D – Totale mit Choreo,
+   * Einlauf aus dem Tunnel, Aufstellung zur Hymne, Übergang in die Fernsehkamera bis zum Anpfiff. Alle Clients rechnen
+   * aus derselben Wanduhr ⇒ gleiches Bild im Multiplayer, später Einstieg sieht den aktuellen Abschnitt.
+   */
   walkout?: { startedAt: number | null; endsAt: number } | null;
   /** vorgeladen, aber unsichtbar (Einlauf in 2D): nichts zeichnen */
   idle?: boolean;
@@ -124,6 +141,7 @@ export function MatchView3D({ source, teams, homeColor, awayColor, stadium, slow
     const scene = new THREE.Scene();
     const cam = new THREE.PerspectiveCamera(24, 16 / 9, 0.5, 600);
     const stad = buildStadium(scene, {
+      clubId: teams.home.clubId,
       homeColor, awayColor, design: stadium?.design ?? null, capacity: stadium?.capacity ?? null, weather: stadium?.weather ?? 'cloudy',
       fill: stadium?.attendance && stadium.capacity ? stadium.attendance / stadium.capacity : 0.85,
       fans: fanSetup(stadium, teams, awayColor),
@@ -140,7 +158,8 @@ export function MatchView3D({ source, teams, homeColor, awayColor, stadium, slow
     const tl = new Timeline(source);
     const clock = new RenderClock();
     const stats: View3DStats = { fps: 0, tick: 0, players: 0, drawCalls: 0, triangles: 0, lead: LEAD_TICKS, tps: 10, cuts: 0, ballCuts: 0, pixelRatio, dpr };
-    const h: View3DHandle = { tick: 0, stats, freeze: null, closeUp: null, now: null, panAt: null, probe: { ball: [0, 0, 0], mode: '', cam: [0, 0, 0], fade: 0, latest: 0, pan: -1 }, crowd: stad.crowd.stats };
+    const h: View3DHandle = { tick: 0, stats, freeze: null, closeUp: null, now: null, panAt: null, introAt: null, probe: { ball: [0, 0, 0], mode: '', cam: [0, 0, 0], fade: 0, latest: 0, pan: -1, intro: null, net: null }, crowd: stad.crowd.stats,
+      stadium: { type: stad.type.id, name: stad.type.name, pitch: stad.pitch, kit: stad.kitInfo } };
     if (handle) handle.current = h;
     (window as unknown as { __m3dMatch?: View3DHandle }).__m3dMatch = h;
 
@@ -172,6 +191,48 @@ export function MatchView3D({ source, teams, homeColor, awayColor, stadium, slow
         director.add(id, r.side, r.keeper, inst, type.height);
       }
     };
+
+    // ---------------- Einstieg ab „Spiel starten“ (intro.ts): aus der Wanduhr, für alle Clients gleich
+    /** Wanduhr (ms): Date.now(), im Prüfstand mit eigener Uhr deren Zeit */
+    const wallNow = () => (h.now ? h.now() : Date.now());
+    let intro: IntroScript | null = null, introKey = '';
+    const kickoffAt = new Map<string, [number, number]>();
+    let kickoffFrames = -1;
+    const introHook = { dt: 0, t: 0, pose: (id: string, out: IntroPose) => !!intro && intro.pose(id, introHook.t, out) };
+    /** Einstiegszeit (s) und Gesamtdauer (ms); null = kein Einlauf */
+    const introClock = (): { t: number; total: number } | null => {
+      const wk = live.current.walkout;
+      if (!wk) return null;
+      const start = wk.startedAt ?? wk.endsAt - 12000, total = wk.endsAt - start;
+      if (h.introAt !== null) return { t: Math.max(0, Math.min(total / 1000, h.introAt)), total };
+      const wall = wallNow();
+      if (wall >= wk.endsAt) return null;
+      return { t: Math.max(0, (wall - start) / 1000), total };
+    };
+    const ensureIntro = (total: number): IntroScript => {
+      // Anstoßpositionen aus dem Serverbild (während des Einlaufs = Aufstellung zum Anstoß)
+      if (tl.frames.length !== kickoffFrames) {
+        kickoffFrames = tl.frames.length;
+        const last = tl.frames[tl.frames.length - 1];
+        if (last) for (const pl of last.s.players) kickoffAt.set(pl[0], [pl[1], pl[2]]);
+      }
+      const key = `${total}|${director?.players.size ?? 0}|${stad.tunnel ? 1 : 0}`;
+      if (intro && key === introKey) return intro;
+      introKey = key;
+      const cast: IntroMember[] = [];
+      if (director) for (const c of director.players.values()) { const r = roster.get(c.id); if (r) cast.push({ id: c.id, side: r.side, keeper: r.keeper, shirt: r.shirt }); }
+      intro = new IntroScript(total, cast, (id) => kickoffAt.get(id) ?? null, {
+        opening: stad.type.opening, depth: stad.layout.depth, height: stad.layout.height,
+        choreo: stad.crowd.choreoFocus(), tunnel: stad.tunnel,
+      });
+      return intro;
+    };
+    const introShot: IntroShot = { pos: [0, 0, 0], look: [0, 0, 0], fov: 26 };
+    const tvShot: IntroShot = { pos: [0, 0, 0], look: [0, 0, 0], fov: 26 };
+    let introNow: { t: number; total: number } | null = null;
+    // Netzbewegung: Ball erreicht das Netz (einmal je Torflug)
+    let netDone = false;
+    const prevBall: [number, number, number] = [PL / 2, PW / 2, 0];
 
     const resize = () => {
       const w = el.clientWidth || 960, hh = el.clientHeight || 540;
@@ -215,7 +276,7 @@ export function MatchView3D({ source, teams, homeColor, awayColor, stadium, slow
       if (h.panAt !== null) return h.panAt;
       const wk = live.current.walkout;
       if (!wk) return -1;
-      const rem = wk.endsAt - Date.now();
+      const rem = wk.endsAt - wallNow();
       if (rem <= 0) return -1;
       return Math.max(0, Math.min(1, 1 - rem / WALKOUT_PAN_MS));
     };
@@ -296,10 +357,22 @@ export function MatchView3D({ source, teams, homeColor, awayColor, stadium, slow
           camPos.lerp(cPos, w); camLook.lerp(cLook, w);
           fov += (46 - fov) * w;
         }
-        // Einlauf: Schwenk Schrägtotale → über die Heimtribüne (Fans, Choreo) → weich in diese Fernsehkamera
-        const pan = walkoutPan();
-        h.probe.pan = pan;
-        if (pan >= 0) fov = panTo(pan, camPos, camLook, fov);
+        // Einstieg: Drehbuch-Kamera (Totale, Choreo, Tunnel, Aufstellung), am Ende weich in diese Fernsehkamera
+        if (introNow && intro) {
+          tvShot.pos[0] = camPos.x + PL / 2; tvShot.pos[1] = camPos.z + PW / 2; tvShot.pos[2] = camPos.y;
+          tvShot.look[0] = camLook.x + PL / 2; tvShot.look[1] = camLook.z + PW / 2; tvShot.look[2] = camLook.y;
+          tvShot.fov = fov;
+          intro.shot(introNow.t, tvShot, introShot);
+          camPos.set(introShot.pos[0] - PL / 2, introShot.pos[2], introShot.pos[1] - PW / 2);
+          camLook.set(introShot.look[0] - PL / 2, introShot.look[2], introShot.look[1] - PW / 2);
+          fov = introShot.fov;
+          h.probe.pan = -1;
+        } else {
+          // ohne Drehbuch (Spieler noch nicht geladen): Schwenk Schrägtotale → Heimtribüne → Fernsehkamera
+          const pan = walkoutPan();
+          h.probe.pan = pan;
+          if (pan >= 0) fov = panTo(pan, camPos, camLook, fov);
+        }
         cam.position.copy(camPos);
         cam.fov = fov;
         cam.lookAt(camLook);
@@ -354,6 +427,18 @@ export function MatchView3D({ source, teams, homeColor, awayColor, stadium, slow
       }
       tl.sync();
       ensurePlayers();
+      // Einstieg: Spieler nach Drehbuch (Director), Kamera nach Drehbuch (updateCamera)
+      introNow = introClock();
+      if (introNow && director) {
+        ensureIntro(introNow.total);
+        introHook.dt = dt; introHook.t = introNow.t;
+        director.intro = introHook;
+        h.probe.intro = { phase: intro!.phase(introNow.t), t: introNow.t, total: introNow.total };
+      } else {
+        if (director) director.intro = null;
+        if (!introNow) { intro = null; introKey = ''; }
+        h.probe.intro = introNow ? { phase: 'laden', t: introNow.t, total: introNow.total } : null;
+      }
       // Torschuss bei 2×/4×: Endflug in Echtzeit (Server-Tempo ≈ Ticks/s ÷ 10)
       clock.slow = live.current.slow * (h.freeze === null ? tl.goalSlow(clock.tick, clock.ticksPerSecond / (10 * MATCH_PLAYBACK_SPEED)) : 1);
       const T = h.freeze ?? clock.update(now, tl);
@@ -373,8 +458,22 @@ export function MatchView3D({ source, teams, homeColor, awayColor, stadium, slow
         const bs = ball.update(T, dt);
         if (big) { stats.cuts++; tv.reset(); }
         else if (ball.jumped) stats.ballCuts++;
+        // Ball im Netz: Netzbewegung an der Auftreffstelle (Rückwand/Seiten), einmal je Torflug
+        const gd = bs.p[0] < 0 ? -bs.p[0] : bs.p[0] > PL ? bs.p[0] - PL : -1;
+        const inGoal = gd > 0.25 && Math.abs(bs.p[1] - PW / 2) < 3.9 && bs.p[2] < 2.6;
+        if (inGoal && !netDone && !big) {
+          const back = 2.2 - (1.2 * Math.max(0, Math.min(2.44, bs.p[2]))) / 2.44;
+          const sp = dt > 0 ? Math.hypot(bs.p[0] - prevBall[0], bs.p[1] - prevBall[1], bs.p[2] - prevBall[2]) / dt : 0;
+          if (gd >= back - 0.45 || sp < 1) {
+            netDone = true;
+            const strength = Math.max(0.25, Math.min(1, sp / 25));
+            stad.netHit([bs.p[0], bs.p[1], bs.p[2]], strength, now / 1000);
+            h.probe.net = { t: now / 1000, goal: bs.p[0] > PL / 2 ? 1 : 0, strength };
+          }
+        } else if (!inGoal) netDone = false;
+        prevBall[0] = bs.p[0]; prevBall[1] = bs.p[1]; prevBall[2] = bs.p[2];
         const pr = h.probe;
-        pr.ball[0] = bs.p[0]; pr.ball[1] = bs.p[1]; pr.ball[2] = bs.p[2]; pr.mode = bs.mode; pr.fade = 0; pr.latest = tl.lastTick;
+        pr.ball[0] = bs.p[0]; pr.ball[1] = bs.p[1]; pr.ball[2] = bs.p[2]; pr.mode = bs.mode; pr.fade = 0; pr.latest = tl.lastTick; pr.flight = bs.flight; pr.T = T;
         // Bild ohne Zeitfortschritt (Aufnahme-Takt rendert doppelt): Messwerte des letzten Fortschritts behalten
         if (T !== h.tick) { pr.step = director.stepMax; pr.stepId = director.stepId; pr.cut = director.cut; }
         updateCamera(bs.p[0], bs.p[1], dt, T);
@@ -399,9 +498,10 @@ export function MatchView3D({ source, teams, homeColor, awayColor, stadium, slow
         if (lastScore && sc[1] > lastScore[1]) stad.crowd.cheer('away');
         lastScore = [sc[0], sc[1]];
       }
-      const wk = live.current.walkout, wnow = Date.now();
+      const wk = live.current.walkout;
       const w0 = wk ? (wk.startedAt ?? wk.endsAt - 12000) : 0;
-      stad.crowd.update(now / 1000, dt, { walkout: wk && wnow < wk.endsAt ? { elapsedMs: wnow - w0, totalMs: wk.endsAt - w0 } : null, minute: shown?.s.minute ?? 0 });
+      stad.crowd.update(now / 1000, dt, { walkout: wk && introNow ? { elapsedMs: introNow.t * 1000, totalMs: wk.endsAt - w0 } : null, minute: shown?.s.minute ?? 0, cam });
+      stad.update(now / 1000);
       stad.cull(cam);
       h.probe.cam[0] = cam.position.x + PL / 2; h.probe.cam[1] = cam.position.z + PW / 2; h.probe.cam[2] = cam.position.y;
       renderer.render(scene, cam);
@@ -423,15 +523,22 @@ export function MatchView3D({ source, teams, homeColor, awayColor, stadium, slow
       stats.tick = T;
     };
 
-    loadAssets().then((a) => {
+    // Spieler, Baukasten (Tore aus Blender, Architektur des Stadiontyps) und 3D-Fans gemeinsam laden; fehlen
+    // Baukasten oder Fans, bleibt das einfache Stadion (Tore, Zuschauertextur) stehen
+    const soft = <T,>(p: Promise<T>) => p.catch((e) => { console.warn(e); return null; });
+    Promise.all([loadAssets(), soft(loadKit()), soft(loadFanMeshes())]).then(([a, kit, fans]) => {
       if (disposed) return;
+      stad.upgrade(kit, fans);
+      sharpen(stad.group);
       assets = a;
       director = new Director(a, tl);
       ball = new BallModel(tl, director);
-      (h as View3DHandle & { debug?: unknown }).debug = { director, ball, tl };
+      (h as View3DHandle & { debug?: unknown }).debug = { director, ball, tl, stad, renderer };
       scene.add(ball.mesh, ball.shadow);
       ensurePlayers();
-      setReady(true);
+      // Shader vorab übersetzen (kein Hänger in der ersten Kamerafahrt), dann einblenden
+      const show = () => { if (!disposed) setReady(true); };
+      renderer.compileAsync(scene, cam).then(show, show);
     }).catch((e) => { console.error(e); setErr('3D-Daten konnten nicht geladen werden.'); live.current.onError?.(); });
     raf = requestAnimationFrame(loop);
 

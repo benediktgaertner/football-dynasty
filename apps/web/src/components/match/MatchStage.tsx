@@ -6,7 +6,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { MatchSound } from '../../lib/fanAudio';
 import type { MatchClient, MatchEvent, MatchState, RosterTeam, Side } from '../../lib/matchClient';
-import { MatchView3D, WALKOUT_PAN_MS, type View3DShown } from '../../match3d/MatchView3D';
+import { MatchView3D, type View3DShown } from '../../match3d/MatchView3D';
 import { MatchPitch, pitchAspect } from './MatchPitch';
 
 /** Stand des gezeigten 3D-Bildes für Anzeigetafel und Ticker (null = 2D: Serverstand) */
@@ -24,22 +24,12 @@ export function MatchStage({ client, state, teams, homeColor, awayColor, sound, 
   const [view3d, setView3d] = useState(true);
   const [failed3d, setFailed3d] = useState(false);
   const walkoutRunning = state.status === 'waiting' && !!state.walkoutEndsAt;
-  // Einlauf/Hymne zeigt die 2D-Choreografie; in den letzten Sekunden schwenkt die 3D-Kamera (Schrägtotale →
-  // Heimtribüne → Fernsehkamera) bis zum Anpfiff. Überspringen beendet den Einlauf sofort (ohne Schwenk).
+  // Einlauf/Hymne in 3D (MatchView3D, intro.ts): Totale mit Choreo, Einlauf aus dem Tunnel, Aufstellung zur Hymne,
+  // Übergang in die Fernsehkamera bis zum Anpfiff – aus der Wanduhr, für alle Zuschauer gleich (später Einstieg sieht
+  // den laufenden Abschnitt). Überspringen beendet den Einlauf sofort; „Simulation“ zeigt die 2D-Choreografie.
   const endsAt = state.walkoutEndsAt;
-  const [panning, setPanning] = useState(false);
-  useEffect(() => {
-    if (!walkoutRunning || !endsAt) { setPanning(false); return; }
-    const ms = endsAt - Date.now() - WALKOUT_PAN_MS;
-    if (ms <= 0) { setPanning(true); return; }
-    setPanning(false);
-    const t = setTimeout(() => setPanning(true), ms);
-    return () => clearTimeout(t);
-  }, [walkoutRunning, endsAt]);
   const want3d = view3d && !failed3d;
-  const show3d = want3d && (!walkoutRunning || panning);
-  // 3D schon während des Einlaufs laden (unsichtbar, zeichnet nichts), damit der Schwenk sofort beginnt
-  const preload3d = want3d && walkoutRunning && !panning;
+  const show3d = want3d;
   const walkout3d = useMemo(() => (walkoutRunning && endsAt ? { startedAt: state.walkoutStartedAt, endsAt } : null), [walkoutRunning, endsAt, state.walkoutStartedAt]);
   useEffect(() => { on3dChange?.(show3d); }, [show3d, on3dChange]);
   const onFail3d = useCallback(() => setFailed3d(true), []);
@@ -69,10 +59,10 @@ export function MatchStage({ client, state, teams, homeColor, awayColor, sound, 
   const status = state.status;
   return (
     <>
-      {(show3d || preload3d) && (
-        <div className="mx-auto w-full" data-testid="match-3d-box" style={{ aspectRatio: '16 / 9', maxHeight: 'calc(100vh - 220px)', maxWidth: 'calc((100vh - 220px) * 16 / 9)', display: show3d ? undefined : 'none' }}>
+      {show3d && (
+        <div className="mx-auto w-full" data-testid="match-3d-box" style={{ aspectRatio: '16 / 9', maxHeight: 'calc(100vh - 220px)', maxWidth: 'calc((100vh - 220px) * 16 / 9)' }}>
           <MatchView3D source={client} teams={teams3d} homeColor={homeColor} awayColor={awayColor} stadium={stadium3d}
-            events={events} sound={sound} onEvent={onEvent3d} onError={onFail3d} walkout={walkout3d} idle={!show3d} onFrame={onFrame3d} />
+            events={events} sound={sound} onEvent={onEvent3d} onError={onFail3d} walkout={walkout3d} onFrame={onFrame3d} />
         </div>
       )}
       {!show3d && (

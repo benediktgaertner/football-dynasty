@@ -14,11 +14,15 @@ import { hashId } from './appearance';
 import { LEAD_TICKS, TICK_S, type Timeline, type Touch } from './timeline';
 import { PL, PW } from './stadium';
 import { Staging, type StageClip } from './staging';
+import type { IntroPose } from './intro';
+import { applyFootLock, footLockState, type FootLockState } from './footLock';
 
 /** längste Ausholbewegung vor dem Kontakt (s) – muss in den Vorlauf passen */
 const MAX_LEAD = (LEAD_TICKS - 1.5) * TICK_S;
 const FADE_IN = 0.14;
 const FADE_OUT = 0.32;
+/** Weg zum Ball: Versatz klingt nach dem Kontakt mit dieser Zeitkonstante (s) zur Serverposition ab */
+const REACH_BACK = 0.7;
 
 export interface Scheduled {
   key: string;
@@ -73,6 +77,13 @@ export interface PlayerCtl {
   shown: [number, number];
   /** Aufholweg nach einem Versatz durch den Server (Neustart): Rest-Versatz klingt über dur Ticks ab */
   catchUp: { d: [number, number]; t0: number; dur: number } | null;
+  /**
+   * Weg zum Ball bei der Annahme/beim Abfangen eines Passes: der Ball läuft auf seiner Linie, der Spieler macht den
+   * letzten Schritt dorthin (Versatz d bis zum Kontakt-Tick t1 eingeblendet, danach abklingend).
+   */
+  reach: Array<{ d: [number, number]; t0: number; t1: number }>;
+  /** Standfuß fixieren (Bein-IK), null = Skelett ohne Beinknochen */
+  feet: FootLockState | null;
 }
 
 /** Neuaufstellung: ab so vielen versetzten Spielern (> 2,5 m) wird geschnitten statt aufgeholt (Anstoß, Ecke) */
@@ -120,6 +131,8 @@ export class Director {
   private readonly stageTmp3: [number, number] = [0, 0];
   /** Prüfstand: Messsonde einschalten (null = aus, keine Kosten) */
   probe: GaitProbe | null = null;
+  /** Standfuß fixieren (Bein-IK) – abschaltbar für Vergleichsmessungen */
+  footLock = true;
   private probeState = new Map<string, { sprint: boolean; since: number; feet: [number, number, number, number, number, number] | null; minH: number }>();
   private byFlightStart = new Map<number, Scheduled>();
   private byFlightEnd = new Map<number, { s: Scheduled; known: number }>();
@@ -136,6 +149,12 @@ export class Director {
   stepMax = 0;
   /** Prüfstand: Spieler mit der größten Bewegung (stepMax) */
   stepId: string | null = null;
+  /**
+   * Einstieg (Einlauf aus dem Tunnel, Aufstellung, Weg zur Anstoßposition): Position, Tempo und Blick kommen aus dem
+   * Drehbuch (intro.ts) statt aus dem Serverbild; dt = Wanduhr-Schritt in s (das Serverbild steht still).
+   */
+  intro: { dt: number; pose: (id: string, out: IntroPose) => boolean } | null = null;
+  private readonly introPose: IntroPose = { x: 0, y: 0, vx: 0, vy: 0, yaw: null, visible: true };
 
   constructor(private a: Assets, private tl: Timeline) {
     this.staging = new Staging(tl, (id) => this.players.get(id)?.side ?? null, (id) => this.players.get(id)?.keeper ?? false);
@@ -167,7 +186,7 @@ export class Director {
       id, side, keeper, inst, scale, info, mixer, acts: new Map(), foot: h % 100 < 22 ? 'L' : 'R',
       pos: [PL / 2, PW / 2], vel: [0, 0], speed: 0, yaw: side === 'home' ? Math.PI / 2 : -Math.PI / 2, phase: (h % 997) / 997,
       visible: true, scheduled: [], offset: [0, 0], holding: false, lastT: -1, active: null, activeW: 0,
-      gait: 0, rateS: 0, sprinting: false, sprintW: 0, shown: [PL / 2, PW / 2], catchUp: null,
+      gait: 0, rateS: 0, sprinting: false, sprintW: 0, shown: [PL / 2, PW / 2], catchUp: null, reach: [], feet: footLockState(inst.bones),
     };
     this.players.set(id, ctl);
     return ctl;
@@ -325,9 +344,33 @@ export class Director {
       }
       default: clip = null;
     }
-    if (!clip) return;
+    // Pass (Ballweg vom Server, endet am Treffpunkt) bzw. liegender Ball: Spieler kommt mit dem Fuß dorthin, nicht der Ball zum Spieler
+    let ballPt: [number, number] | null = null;
+    if (!c.keeper && (t.kind === 'control' || t.kind === 'intercept')) {
+      if (f && (f.kind === 'ground' || f.kind === 'through' || f.kind === 'lofted')) ballPt = [f.to[0], f.to[1]];
+      else if (!f && t.kind === 'control') { const b = this.tl.ball(t.tick - 1, [0, 0, 0]); ballPt = [b[0], b[1]]; }
+    }
+    if (!clip) {
+      // Mitnahme im Lauf: Fuß etwa 0,45 m vor dem Körper in Laufrichtung
+      if (ballPt) {
+        const fwd: [number, number] = speed > 0.5 ? [v[0] / speed, v[1] / speed] : [Math.sin(c.yaw), Math.cos(c.yaw)];
+        this.reachTo(c, ballPt, t.tick, [p[0] + fwd[0] * 0.45, p[1] + fwd[1] * 0.45]);
+      }
+      return;
+    }
     const s = this.schedule(c, key, clip, t.tick, yaw, t.kind, f?.id ?? null);
+    if (s && ballPt && this.reachTo(c, ballPt, t.tick, [s.contact[0], s.contact[1]])) { s.contact[0] = ballPt[0]; s.contact[1] = ballPt[1]; }
     if (s && f) this.byFlightEnd.set(f.id, { s, known: this.lastPlanT });
+  }
+
+  /** Letzter Schritt zum Ball: Fußpunkt `foot` → Ball `to` (bis 2,5 m; Einblendung ≈ 3,5 m/s) */
+  private reachTo(c: PlayerCtl, to: [number, number], tick: number, foot: [number, number]): boolean {
+    const d: [number, number] = [to[0] - foot[0], to[1] - foot[1]];
+    const len = Math.hypot(d[0], d[1]);
+    if (len < 0.1 || len > 2.5) return false;
+    c.reach = c.reach.filter((r) => r.t1 !== tick);
+    c.reach.push({ d, t0: tick - Math.max(3, len / 0.35), t1: tick });
+    return true;
   }
 
   private lastPlanT = 0;
@@ -417,12 +460,15 @@ export class Director {
     // Eckfahnen-Kamera – die Inszenierung startet vor den Positionen, der Schütze steht schon im Schnittbild an der Fahne
     if (this.staging.cornerLive(T, this.ballAt, this.cut === 'big')) this.cut = 'big';
     for (const c of this.players.values()) {
-      const p = this.tl.playerPos(c.id, T, c.pos);
-      c.visible = !!p;
+      const ip = this.intro && this.intro.pose(c.id, this.introPose) ? this.introPose : null;
+      const p = ip ? c.pos : this.tl.playerPos(c.id, T, c.pos);
+      if (ip) { c.pos[0] = ip.x; c.pos[1] = ip.y; }
+      c.visible = ip ? ip.visible : !!p;
       if (!p) continue;
-      this.tl.playerVel(c.id, T, c.vel);
+      if (ip) { c.vel[0] = ip.vx; c.vel[1] = ip.vy; c.catchUp = null; c.reach.length = 0; c.scheduled.length = 0; }
+      else this.tl.playerVel(c.id, T, c.vel);
       // Aufholweg: Rest-Versatz abklingen lassen, Tempo daraus (Laufanimation statt Sprung)
-      const cu = c.catchUp;
+      const cu = ip ? null : c.catchUp;
       if (cu) {
         const u = (T - cu.t0) / cu.dur;
         if (u >= 1 || u < 0) c.catchUp = null;
@@ -432,8 +478,19 @@ export class Director {
           c.vel[0] -= cu.d[0] * dk; c.vel[1] -= cu.d[1] * dk;
         }
       }
+      // Weg zum Ball (Annahme/Abfangen eines Passes)
+      if (!ip && c.reach.length) {
+        c.reach = c.reach.filter((r) => T < r.t1 + REACH_BACK * 5 / TICK_S && T > r.t0 - 200);
+        for (const rc of c.reach) {
+          if (T < rc.t0) continue;
+          let w: number, dw: number;
+          if (T <= rc.t1) { const u = (T - rc.t0) / (rc.t1 - rc.t0); w = smooth(u); dw = 6 * u * (1 - u) / ((rc.t1 - rc.t0) * TICK_S); }
+          else { w = Math.exp(-(T - rc.t1) * TICK_S / REACH_BACK); dw = -w / REACH_BACK; }
+          p[0] += rc.d[0] * w; p[1] += rc.d[1] * w; c.vel[0] += rc.d[0] * dw; c.vel[1] += rc.d[1] * dw;
+        }
+      }
       // Inszenierung (Jubel, Foulopfer): eigene Bahn, Tempo aus der Bahn
-      if (this.staging.pos(c.id, T, p, this.stageTmp)) {
+      if (!ip && this.staging.pos(c.id, T, p, this.stageTmp)) {
         const a0 = this.tl.playerPos(c.id, T - 1, [0, 0]), b0 = this.tl.playerPos(c.id, T + 1, [0, 0]);
         const okA = this.staging.pos(c.id, T - 1, a0, this.stageTmp2);
         const ax = okA ? this.stageTmp2[0] : this.stageTmp[0], ay = okA ? this.stageTmp2[1] : this.stageTmp[1];
@@ -442,7 +499,7 @@ export class Director {
         c.vel[0] = (bx - ax) / ((okA ? 1 : 0) + (okB ? 1 : 0) || 1) / TICK_S; c.vel[1] = (by - ay) / ((okA ? 1 : 0) + (okB ? 1 : 0) || 1) / TICK_S;
         p[0] = this.stageTmp[0]; p[1] = this.stageTmp[1];
       }
-      const dtT = c.lastT < 0 ? 0 : Math.max(-2, Math.min(4, T - c.lastT));
+      const dtT = ip ? Math.min(2, this.intro!.dt / TICK_S) : c.lastT < 0 ? 0 : Math.max(-2, Math.min(4, T - c.lastT));
       c.lastT = T;
       const dt = dtT * TICK_S;
       c.speed = Math.hypot(c.vel[0], c.vel[1]);
@@ -473,6 +530,7 @@ export class Director {
       const jockey = !c.keeper && carrierCtl && carrierCtl.side !== c.side && carrier !== c.id
         && Math.hypot(carrierCtl.pos[0] - p[0], carrierCtl.pos[1] - p[1]) < 7 && c.speed < 4.2;
       if (act && aw > 0.05) want = act.yaw;
+      else if (ip) want = ip.yaw ?? (c.speed > 0.3 ? velYaw : c.yaw);
       else if (c.keeper) want = c.speed > 3.2 ? velYaw : ballYaw;
       else if (jockey) want = yawTo(carrierCtl!.pos[0] - p[0], carrierCtl!.pos[1] - p[1]);
       else if (c.speed > 1.4) want = velYaw;
@@ -530,7 +588,7 @@ export class Director {
       natural *= moving; // gleiche Gewichte wie die Schleifen (ohne Stand)
       // Stand: Torwart in Bereitschaft, Ballführender unter Druck schirmt ab
       const near = carrier === c.id ? this.nearestOpp(c) : 99;
-      const idle = c.keeper && Math.abs(this.ballAt[0] - (c.side === 'home' ? 0 : PL)) < 45 ? 'GK_Ready' : carrier === c.id && near < 2.5 ? 'Shield' : 'Idle';
+      const idle = ip ? 'Idle' : c.keeper && Math.abs(this.ballAt[0] - (c.side === 'home' ? 0 : PL)) < 45 ? 'GK_Ready' : carrier === c.id && near < 2.5 ? 'Shield' : 'Idle';
       add(idle, 1 - moving);
       // Zyklus: gemeinsame Phase; Abspieltempo = tatsächliches Tempo / natürliches Tempo der gemischten Schleifen
       let cyc = 0, wsum = 0;
@@ -588,6 +646,8 @@ export class Director {
       }
       c.shown[0] = p[0]; c.shown[1] = p[1];
       root.rotation.y = c.yaw;
+      // Standfuß: aufgesetzter Fuß bleibt stehen (nur Fortbewegung, keine Aktion, nicht im Stand)
+      if (c.feet && c.visible && this.footLock) applyFootLock(c.feet, root, dt, aw < 0.05 && c.speed > 0.4 && !c.holding, c.scale);
       if (this.probe && dt > 0) this.measure(c, dt, T);
     }
   }

@@ -406,7 +406,8 @@ export function WalkoutOverlay({ state, voted, onSkip, sound }: { state: MatchSt
     {/* Hymne: ausschließlich akustisch – keine Titel-, Dateinamen- oder Textanzeige */}
     <div className="pointer-events-none absolute inset-x-0 bottom-0 flex flex-col items-center gap-2 p-3">
       <div className="pointer-events-auto flex flex-wrap items-center justify-center gap-2 rounded-xl bg-ink/80 px-3 py-2 text-sm shadow-xl">
-        <span className="display text-lg font-bold uppercase">Anpfiff in {mmss}</span>
+        {/* feste Breite, Ziffern gleich breit: der Knopf daneben springt nicht, wenn der Countdown kürzer wird */}
+        <span data-testid="walkout-countdown" className="display inline-block min-w-[10.5rem] text-center text-lg font-bold uppercase tabular-nums">Anpfiff in {mmss}</span>
         {manager && !voted && (
           <Button className="min-h-12 !px-5 !text-base" onClick={onSkip} data-testid="skip-walkout">⏭ Einlauf &amp; Hymne überspringen</Button>
         )}

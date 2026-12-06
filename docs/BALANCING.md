@@ -179,3 +179,69 @@ Kontrolle (je 240 Partien 72 gegen 72 bzw. 76 gegen 66, gleiche Seeds; Spielverl
 
 Der Test „bessere Schützen erzielen mehr Tore“ (`test/ai.test.ts`) lief mit 20 Partien und kippte nach der Änderung
 auf 31 : 33 Tore. Über 200 Partien gemessen ist der Effekt deutlich (355 : 231 Tore); der Test nutzt jetzt 60 Partien.
+
+
+## Update Dezember 2026 (3): Passflug mit Ballweg, Ausgang nach Erreichen
+
+Änderung in `packages/engine/src/engine.ts` (Ballweg in `packages/shared/src/ballPath.ts`, gemeinsam mit der 3D-Ansicht):
+- Der Fußkontakt legt Richtung und Tempo fest, danach wird der Ball gleichmäßig langsamer (flach: am Treffpunkt
+  ≈ 55 % des Mitteltempos; hoch: Bogen, Landung bei 86 % der Flugzeit, Aufsetzer, Ausrollen).
+- Pass in den Lauf: Der Ball läuft auf seiner Linie zum Treffpunkt, der Empfänger läuft hin. Ist er nicht da, rollt
+  der Ball auf derselben Linie weiter, bis ihn jemand erreicht (Reichweite 1,2 m, Übernahme 1,8 m). Den Ausgang
+  entscheidet, wer zuerst am Ball ist. Ein liegender Ball rollt dem Spieler nicht mehr „entgegen“.
+- Fehlpass ins Seitenaus: Der Ball läuft sichtbar über die Linie (vorher endete er am Empfänger und wurde versetzt).
+- Neustarts nach einem Schnitt (Abstoß, Freistoß nach Abseits, Neustart nach Unterbrechung) übergeben den Ball direkt.
+- Formeln für Torwahrscheinlichkeit, Passqualität, Zweikämpfe und Heimvorteil sind unverändert. Ein zwischenzeitlich
+  eingeführter Ausgleichsfaktor für Abschlüsse aus dem Spiel (0,93) ist nach der Endmessung überflüssig und wieder
+  entfernt.
+
+Kontrolle (gleiche Seeds, `stat-<ovr>-<ovr>-<i>`, je Zeile 1.920 Partien 72 gegen 72 bzw. 480 Partien 76 gegen 66;
+Standardfehler der Tore je Spiel ≈ 0,04 bzw. 0,08):
+
+| Kennzahl | vor dem Paket | mit Faktor 0,93 | final (ohne Faktor) |
+|---|---|---|---|
+| Tore je Spiel (72:72) | 2,92 | 2,81 | 2,93 |
+| xG je Spiel (72:72) | 2,98 | 3,01 | 2,99 |
+| Schüsse / aufs Tor je Spiel (72:72) | 17,7 / 7,28 | 16,5 / 6,90 | 16,4 / 6,91 |
+| Heimsieg / Remis / Auswärtssieg (72:72) | 47,6 / 28,7 / 23,7 % | 46,9 / 29,2 / 23,9 % | 47,4 / 28,7 / 23,9 % |
+| Pässe je Spiel (72:72) | 234 | 237 | 236 |
+| Stark (76) gegen schwach (66): Tore / Sieg | 4,07 / 96,3 % | 3,88 / 95,8 % | 4,06 / 96,7 % |
+
+Etwas weniger Schüsse (−7 %) bei gleichem xG: Abschlüsse entstehen seltener aus Bällen, die früher an den Empfänger
+„gezogen“ wurden. Torniveau, Ergebnisverteilung und Stärkeeinfluss bleiben gleich.
+
+
+## Update Dezember 2026 (4): Ballwege ohne Versetzen, Gegenpressing-Fenster
+
+Fehlerbehebungen in `packages/engine/src/engine.ts` (keine neuen Stellschrauben, Formeln unverändert):
+- **Gegenpressing / Konter:** Das Zeitfenster nach einem Ballgewinn (`lastTurnover`) zählt jetzt ab der Ballkontrolle,
+  nicht ab dem Moment, in dem der Ball frei wird. Mit dem Passflug lag zwischen beiden oft mehr als das Fenster, das
+  Gegenpressing wirkte dadurch kaum noch. 70 Partien: Rückeroberung mit Gegenpressing 17,9 %, ohne 13,5 %
+  (vor dem Passflug-Paket 20,4 % / 16,5 %).
+- **Passtempo:** Flache Pässe starten mit höchstens 36 m/s Spielzeit (gezeigt ≈ 40 m/s). Nur lange flache Pässe
+  (Mitteltempo über ≈ 25 m/s) verzögern dafür weniger; Flugdauer und Erfolg bleiben gleich. Eine Grenze von 32 m/s
+  wurde gemessen und verworfen: 15,0 statt 16,4 Schüsse und 225 statt 236 Pässe je Spiel.
+- **Laufweg zum Ball:** Erreicht der Spieler den Ball nicht im Zeitlimit, wurde der Ball bisher zu ihm versetzt
+  (bis 63 m/s im Bild). Jetzt läuft er weiter (höchstens 4 × 2 s; ≈ 0,4-mal je Spiel).
+- **Ball ohne Führenden:** Ersatzweise bekommt der nächste Feldspieler den Ball (vorher der erste der Aufstellung, im
+  Extremfall 48 m entfernt). Eine Flanke ohne Abnehmer klärt der nächste Verteidiger bzw. fängt der Torwart.
+
+Kontrolle (`stat-<ovr>-<ovr>-<i>`, je 960 Partien; Standardfehler der Tore je Spiel ≈ 0,055 bzw. 0,065):
+
+| Kennzahl | vor dem Passflug-Paket | jetzt |
+|---|---|---|
+| Tore / xG je Spiel (72:72) | 2,89 / 3,00 | 2,92 / 2,91 |
+| Schüsse / aufs Tor je Spiel (72:72) | 17,7 / 7,26 | 15,9 / 6,73 |
+| Heimsieg / Remis / Auswärtssieg (72:72) | 48,0 / 29,0 / 23,0 % | 48,1 / 27,3 / 24,6 % |
+| Pässe je Spiel (72:72) | 233 | 234 |
+| Stark (76) gegen schwach (66): Tore / Sieg | 4,08 / 95,9 % | 3,95 / 94,9 % |
+
+Der Stand nach Update (3) liegt bei 76:66 über 960 Partien bei 3,99 / 95,8 %; der Unterschied zu jetzt liegt im
+Rauschen. Torniveau, Heimvorteil und Ergebnisverteilung bleiben gleich, es gibt etwas weniger, dafür bessere Abschlüsse.
+
+Tests:
+- Kalibrierung (`test/engine.test.ts`) mit 60 statt 30 Partien: Bei 30 schwankte Heim/Auswärts zu stark.
+- Torwart-Qualität (`test/cards_keeper.stat.test.ts`): Schwache Torhüter brauchen mehr als 45 % statt 50 % gelungene
+  Eröffnungen. Über 120 Partien liegt der Wert vor dem Paket bei 0,55 und jetzt bei 0,54. Die 36 Partien des Tests
+  schwanken um ±0,05.
+- Torjubel (`apps/match-server/src/presenter.test.ts`) nimmt die erste Partie mit Tor (p1 bis p6), statt fest p1.

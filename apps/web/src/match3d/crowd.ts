@@ -13,6 +13,8 @@ import { isV2, normalizeChoreo, totalDuration, type BlockflagEl, type CardsEl, t
 import type { FlagDesign, StadiumView, UltraGroup } from '../lib/matchClient';
 import { CROWD_TILE_M, CROWD_TILE_ROWS, CROWD_TILE_SEATS, crowdPlan, regionSpans, seatPoint, type BlockRef, type CrowdPlan, type Span } from './crowdPlan';
 import type { StadiumLayout, StandSection } from './stadiumLayout';
+import { buildFans3D, imageOf, type FanMeshes, type Fans3D } from './fans3d';
+import type { IntroFocus } from './intro';
 
 const PL = 105, PW = 68;
 
@@ -179,7 +181,7 @@ function readsMirrored(s: StandSection): boolean {
 interface SeatUniforms {
   uFill: { value: number }; uSpread: { value: number }; uSeed: { value: number }; uRows: { value: number };
   uLen: { value: THREE.Vector3 }; uAway: { value: THREE.Vector4 }; uAwayFill: { value: number }; uUltra: { value: THREE.Vector4 };
-  uSeat: { value: THREE.Color }; uAwayMap: { value: THREE.Texture };
+  uSeat: { value: THREE.Color }; uAwayMap: { value: THREE.Texture }; uPeople: { value: number };
   uChoreoMap: { value: THREE.Texture }; uChoreo: { value: THREE.Vector4 }; uChoreoFx: { value: THREE.Vector4 };
 }
 const spanVec = (s: Span | null) => (s ? new THREE.Vector4(s.f0, s.f1, s.r0, s.r1) : new THREE.Vector4(-1, -1, 0, 0));
@@ -188,7 +190,7 @@ const SEAT_FRAG_HEAD = /* glsl */`
 uniform float uTime; uniform vec2 uExcite;
 uniform float uFill; uniform float uSpread; uniform float uSeed; uniform float uRows;
 uniform vec3 uLen; uniform vec4 uAway; uniform float uAwayFill; uniform vec4 uUltra; uniform vec3 uSeat;
-uniform sampler2D uAwayMap; uniform sampler2D uChoreoMap; uniform vec4 uChoreo; uniform vec4 uChoreoFx;
+uniform sampler2D uAwayMap; uniform sampler2D uChoreoMap; uniform vec4 uChoreo; uniform vec4 uChoreoFx; uniform float uPeople;
 float fdH(vec2 p){ return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
 bool fdIn(vec4 sp, float f, float row){ return sp.x >= 0.0 && f >= sp.x && f <= sp.y && row >= sp.z && row < sp.w; }
 `;
@@ -210,7 +212,8 @@ const SEAT_FRAG_MAP = /* glsl */`
   bool ul = fdIn(uUltra, frac, rowG);
   if (aw) f = uAwayFill;
   if (ul) f = 1.0;
-  float occ = step(r, f);
+  // 3D-Fans aktiv (uPeople = 0): nur Sitze zeichnen, die Fans stehen als Modelle darauf
+  float occ = step(r, f) * uPeople;
   // versetzte Bewegung: ein Teil der Fans wippt, bei Toren springen fast alle
   float ex = aw ? uExcite.y : uExcite.x;
   if (ul) ex = max(ex, 0.55);
@@ -223,7 +226,7 @@ const SEAT_FRAG_MAP = /* glsl */`
   vec3 seatC = uSeat * (0.72 + 0.28 * smoothstep(0.1, 0.65, cy));
   vec3 cc3 = mix(seatC, person.rgb, occ * inCell);
   // Choreo: Pappkarten je Platz (mit Fugen) oder durchgehende Blockfahne
-  if (uChoreoFx.x > 0.0 && fdIn(uChoreo, frac, rowG)) {
+  if (uChoreoFx.x > 0.0 && fdIn(uChoreo, frac, rowG) && (uPeople > 0.5 || uChoreoFx.y > 0.5)) {
     vec2 cuv = vec2((frac - uChoreo.x) / max(1e-4, uChoreo.y - uChoreo.x), (uv0.y * ${CROWD_TILE_ROWS}.0 - uChoreo.z) / max(1.0, uChoreo.w - uChoreo.z));
     float m = uChoreoFx.w;
     float key = m < 0.5 ? 0.0 : m < 1.5 ? cuv.x : m < 2.5 ? 1.0 - cuv.y : cuv.y;
@@ -273,6 +276,8 @@ export interface CrowdStats {
   attendance: number; occupied: number; soldOut: boolean;
   away: BlockRef | null; ultras: BlockRef | null; home: BlockRef | null;
   flags: number; banners: number;
+  /** 3D-Fans (0 = Zuschauer als Sitzflächen-Shader) und davon nah im feinen Modell */
+  fans3d?: number; near?: number; far?: number;
   /** sichtbare Choreo-Elemente je Rang (Prüfstand) */
   choreo: Array<{ el: string; section: string; fallback: boolean }>;
 }
@@ -287,8 +292,13 @@ export interface Crowd {
   seatMaterial(s: StandSection): THREE.Material;
   /** Torjubel: Fans der Seite springen, die anderen werden still */
   cheer(side: 'home' | 'away'): void;
-  /** je Bild: Zeit (s), Einlauf (Choreo-Szenen) oder Spielminute */
-  update(t: number, dt: number, ctx: { walkout: { elapsedMs: number; totalMs: number } | null; minute: number }): void;
+  /** je Bild: Zeit (s), Einlauf (Choreo-Szenen) oder Spielminute; Kamera für die Detailstufen der 3D-Fans */
+  update(t: number, dt: number, ctx: { walkout: { elapsedMs: number; totalMs: number } | null; minute: number; cam?: THREE.Camera | null }): void;
+  /** 3D-Fans einsetzen (Modelle geladen); gaps = freie Plätze (Treppen, Mundlöcher, Tunnel) */
+  attachFans(meshes: FanMeshes, gaps: Array<{ section: string; f0: number; f1: number; r0: number; r1: number }>): Fans3D;
+  readonly fans: Fans3D | null;
+  /** Choreo im Bild (größter Bereich) für die Eröffnungskamera, null = keine */
+  choreoFocus(): IntroFocus | null;
   dispose(): void;
 }
 
@@ -336,6 +346,7 @@ export function buildCrowd(o: CrowdOptions): Crowd {
       uAway: { value: spanVec(sc.away) }, uAwayFill: { value: sc.awayFill }, uUltra: { value: spanVec(sc.ultra) },
       uSeat: { value: seatColor }, uAwayMap: { value: sc.away ? personTex('away') : WHITE },
       uChoreoMap: { value: WHITE }, uChoreo: { value: new THREE.Vector4(-1, -1, 0, 0) }, uChoreoFx: { value: new THREE.Vector4(0, 0, 1, 0) },
+      uPeople: { value: 1 },
     };
     const m = new THREE.MeshStandardMaterial({ map: personTex(sc.palette), roughness: 0.95 });
     m.onBeforeCompile = (sh) => {
@@ -344,7 +355,7 @@ export function buildCrowd(o: CrowdOptions): Crowd {
         .replace('#include <common>', `#include <common>\n${SEAT_FRAG_HEAD}`)
         .replace('#include <map_fragment>', SEAT_FRAG_MAP);
     };
-    m.customProgramCacheKey = () => 'fd-crowd-v1';
+    m.customProgramCacheKey = () => 'fd-crowd-v2';
     seatUniforms.set(s.id, u);
     seatMats.set(s.id, m);
     disposables.push(m);
@@ -624,12 +635,55 @@ objectNormal.xy = fdRot(objectNormal.xy, fdA);`)
     const on = (g: string) => !g.startsWith('el:') || visible.has(g);
     if (flagVis) { flagsShown.forEach((f, i) => { flagVis!.setX(i, on(f.group) ? 1 : 0); }); flagVis.needsUpdate = true; }
     if (bannerVisAttr) { bannerVerts.forEach((bi, k) => bannerVisAttr!.setX(k, on(banners[bi]!.group) ? 1 : 0)); bannerVisAttr.needsUpdate = true; }
+    fans3d?.setGroups(on);
   };
   const persistent = new Set((choreo?.elements ?? []).filter((e) => e.persist).map((e) => `el:${e.id}`));
+
+  // ---------------- 3D-Fans (nach dem Laden der Modelle)
+  let fans3d: Fans3D | null = null;
+  const lastPart = new Map<string, ChoreoPart | null>();
+  const partImg = new Map<ChoreoPart, ReturnType<typeof imageOf>>();
+  const flagM = new THREE.Matrix4(), flagQ = new THREE.Quaternion(), flagS = new THREE.Vector3(1, 1, 1);
 
   return {
     group, plan, stats, textures,
     seatMaterial: (s) => seatMats.get(s.id)!,
+    get fans() { return fans3d; },
+    attachFans(meshes, gaps) {
+      if (fans3d) return fans3d;
+      fans3d = buildFans3D({
+        layout, plan, meshes, gaps, reduced: o.reduced,
+        palettes: { home: pal.home, mixed: pal.mixed, away: pal.away },
+        flags: flagsShown.map((f) => ({ s: f.s, f: f.f, row: f.row, group: f.group })),
+        // Spruchbänder der Choreo halten Fans der ersten Reihe; Zaunfahnen der Ultras/Gäste hängen
+        banners: banners.slice(0, 16).filter((b) => b.group.startsWith('el:')).map((b) => ({ s: b.s, f0: b.f0, f1: b.f1, group: b.group })),
+      });
+      group.add(fans3d.group);
+      for (const u of seatUniforms.values()) u.uPeople.value = 0;
+      // Fahnen in die Hand des Trägers
+      if (flagMesh) {
+        flagsShown.forEach((_, i) => {
+          const a = fans3d!.flagAnchor(i);
+          if (!a) return;
+          flagMesh!.getMatrixAt(i, flagM);
+          flagM.decompose(new THREE.Vector3(), flagQ, flagS);
+          flagM.compose(a, flagQ, flagS);
+          flagMesh!.setMatrixAt(i, flagM);
+        });
+        flagMesh.instanceMatrix.needsUpdate = true;
+      }
+      stats.fans3d = fans3d.count;
+      lastGroups = '';
+      lastPart.clear();
+      return fans3d;
+    },
+    choreoFocus() {
+      let best: ChoreoPart | null = null, n = 0;
+      for (const p of parts) { const k = (p.span.f1 - p.span.f0) * p.s.seats; if (k > n) { n = k; best = p; } }
+      if (!best) return null;
+      const sp = seatPoint(best.s, (best.span.f0 + best.span.f1) / 2, (best.span.r0 + best.span.r1) / 2);
+      return { x: sp.x, y: sp.y, h: sp.h, nx: sp.nx, ny: sp.ny };
+    },
     cheer(side) {
       if (side === 'home') { mood.goalHome = 1; mood.goalAway = 0; } else { mood.goalAway = 1; mood.goalHome = 0; }
     },
@@ -681,8 +735,27 @@ objectNormal.xy = fdRot(objectNormal.xy, fdA);`)
         u.uChoreoFx.value.set(alpha * fadeA, p.el.kind === 'blockflag' ? 1 : 0, prog, rv === 'sweep' ? 1 : rv === 'down' ? 2 : rv === 'up' ? 3 : 0);
         stats.choreo.push({ el: p.el.id, section: id, fallback: p.fallback });
       }
+      // 3D-Fans: Kartenfarben beim Wechsel des Choreo-Bilds je Rang, Aufdecken/Sichtbarkeit wie die Sitzfläche
+      if (fans3d) {
+        for (const [id, u] of seatUniforms) {
+          const p = active.get(id) ?? null;
+          if (lastPart.get(id) !== p) {
+            lastPart.set(id, p);
+            if (p && p.el.kind === 'cards') {
+              let img = partImg.get(p);
+              if (img === undefined) { img = imageOf(p.tex); partImg.set(p, img); }
+              fans3d.setCards(id, img ? { ...img, flip: false } : null, p.span);
+            } else fans3d.setCards(id, null, null);
+          }
+          const fx = u.uChoreoFx.value;
+          fans3d.setChoreoFx(id, p ? p.span : null, p ? [fx.x, fx.y, fx.z, fx.w] : [0, 0, 1, 0]);
+        }
+        if (ctx.cam) fans3d.update(t, ctx.cam, { home: mood.home, away: mood.away, goalHome: mood.goalHome, goalAway: mood.goalAway, walkout: walk });
+        stats.near = fans3d.nearCount(); stats.far = fans3d.farCount();
+      }
     },
     dispose() {
+      fans3d?.dispose();
       for (const t of textures) t.dispose();
       for (const d of disposables) d.dispose();
     },

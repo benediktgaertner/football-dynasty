@@ -86,6 +86,7 @@ describe('Torwart-Qualität bleibt entscheidend (Stichprobe)', () => {
   console.log('TORWART-QUALITAET', JSON.stringify({ schwach: +weak.toFixed(3), stark: +strong.toFixed(3) }));
   it('schwache Torhüter verlieren den Ball öfter als starke, bleiben aber spielfähig', () => {
     expect(strong).toBeGreaterThan(weak + 0.03);
-    expect(weak).toBeGreaterThan(0.5);
+    // spielfähig: rund die Hälfte gelingt (über 120 Partien vor dem Passflug-Paket 0,55, danach 0,54; bei 36 Partien schwankt der Wert um ±0,05)
+    expect(weak).toBeGreaterThan(0.45);
   });
 });

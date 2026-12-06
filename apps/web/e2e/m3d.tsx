@@ -20,9 +20,18 @@ import type { StadiumDesign } from '../src/lib/matchClient';
 const q = new URLSearchParams(location.search);
 const view = q.get('view') ?? 'types';
 const designParam = (): StadiumDesign | null => { const d = q.get('d'); return d ? JSON.parse(d) as StadiumDesign : null; };
+/** Choreo für ?view=match: &choreo=<Vorlage> (classic, derby, …) oder &choreo=<ChoreoV2-JSON> (z. B. aus dem Editor) */
+const choreoParam = () => {
+  const c = q.get('choreo');
+  if (!c) return null;
+  if (c.trim().startsWith('{')) return JSON.parse(c);
+  const tpl = TEMPLATES.find((x) => x.key === c);
+  return tpl ? tpl.build({ primary: q.get('home') ?? '#c8102e', secondary: '#ffffff', short: 'HEI', tiers: 2, closed: false }) : null;
+};
 const stadiumParam = () => q.get('d') || q.get('cap') ? {
   name: 'Prüfstadion', capacity: Number(q.get('cap') ?? 25000), attendance: q.get('att') ? Number(q.get('att')) : null, design: designParam() ?? {},
-} : null;
+  ...(q.get('choreo') && q.get('view') === 'match' ? { fans: { flags: [], ultras: [], choreo: choreoParam() } } : {}),
+} as unknown as import('../src/lib/matchClient').StadiumView : null;
 (window as unknown as Record<string, unknown>).__m3d = { ready: false };
 
 /**
@@ -164,8 +173,10 @@ async function clips() {
 
 /**
  * Live-Match mit lokaler Engine und Presenter des Match-Servers:
- * ?view=match&seed=…&start=<tick>&tempo=1&cam=tv&slow=1&rec=1
+ * ?view=match&seed=…&start=<tick>&tempo=1&cam=tv&slow=1&rec=1&intro=<s>
  * rec=1: eigene Uhr – __m3d.rec.step(ms) setzt Uhr, Presenter und Darstellung weiter (Aufnahme Bild für Bild).
+ * intro=<s>: Einstieg wie nach „Spiel starten“ (Einlauf dieser Länge, Partie steht bis zum Anpfiff); mit rec=1 startet
+ * ihn __m3d.startIntro(ms) auf der eigenen Uhr.
  */
 function matchView() {
   const rec = q.get('rec') === '1';
@@ -173,23 +184,52 @@ function matchView() {
   const lm = localMatch(q.get('seed') ?? 'm3d-1', { start: Number(q.get('start') ?? 0), tempo: Number(q.get('tempo') ?? 1), clock: rec ? () => vclock.t : undefined });
   const handle: { current: View3DHandle | null } = { current: null };
   if (q.get('paused') === '1') lm.source.paused = true;
+  // Einstieg (Einlauf): Partie steht bis zum Anpfiff, Uhr wie im Spiel (Date.now) bzw. eigene Uhr (Aufnahme)
+  let walkout: { startedAt: number; endsAt: number } | null = null;
+  let setWalkout: ((w: typeof walkout) => void) | null = null;
+  const startIntro = (ms: number) => {
+    const t0 = rec ? vclock.t : Date.now();
+    walkout = { startedAt: t0, endsAt: t0 + ms };
+    lm.source.paused = true;
+    setWalkout?.(walkout);
+  };
+  const introTick = (now: number) => {
+    if (walkout && now >= walkout.endsAt) { walkout = null; lm.source.paused = false; setWalkout?.(null); }
+  };
   const recApi = {
     get t() { return vclock.t; },
     /** Uhr um ms weiter, Presenter pumpen; das nächste Bild rendert zu dieser Zeit */
-    step(ms: number) { vclock.t += ms; lm.pump(); },
+    step(ms: number) { vclock.t += ms; introTick(vclock.t); lm.pump(); },
   };
-  (window as unknown as Record<string, unknown>).__m3d = { ready: true, handle, engine: lm.engine, source: lm.source, lm, rec: rec ? recApi : null };
+  (window as unknown as Record<string, unknown>).__m3d = { ready: true, handle, engine: lm.engine, source: lm.source, lm, rec: rec ? recApi : null, startIntro };
+  const introParam = Number(q.get('intro') ?? 0);
+  if (introParam > 0 && !rec) lm.source.paused = true;
   const W = Number(q.get('w') ?? 1280), H = Number(q.get('h') ?? 720);
   // einmal erzeugen: ein neues Objekt je Render würde die 3D-Ansicht neu aufbauen
   const stadium = stadiumParam();
+  // ?club=<id>: Heimverein (Rasenprofil, Stadiontyp) – wie ein anderes Heimstadion
+  const club = q.get('club');
+  const teams = club ? { ...lm.teams, home: { ...lm.teams.home, clubId: club } } : lm.teams;
   function App() {
     const [, force] = useState(0);
+    const [wk, setWk] = useState(walkout);
+    setWalkout = setWk;
     useEffect(() => { const t = setInterval(() => force((x) => x + 1), 500); return () => clearInterval(t); }, []);
+    // ohne eigene Uhr: Einstieg beginnt, sobald Spieler und Stadion geladen sind; Anpfiff nach Wanduhr
+    useEffect(() => {
+      if (rec || !(introParam > 0)) return;
+      let started = false;
+      const t = setInterval(() => {
+        if (!started && handle.current && handle.current.stats.players >= 22) { started = true; startIntro(introParam * 1000); }
+        introTick(Date.now());
+      }, 50);
+      return () => clearInterval(t);
+    }, []);
     useEffect(() => { if (rec) { const t = setInterval(() => { if (handle.current && !handle.current.now) handle.current.now = () => vclock.t; }, 20); return () => clearInterval(t); } }, []);
     const st = handle.current?.stats;
     return createElement('div', { style: { position: 'relative', width: W, height: H } },
-      createElement(MatchView3D, { source: lm.source, teams: lm.teams, homeColor: lm.teams.home.color, awayColor: lm.teams.away.color, handle,
-        slow: Number(q.get('slow') ?? 1), camera: (q.get('cam') ?? 'tv') as 'tv', events: () => lm.events, stadium }),
+      createElement(MatchView3D, { source: lm.source, teams, homeColor: lm.teams.home.color, awayColor: lm.teams.away.color, handle,
+        slow: Number(q.get('slow') ?? 1), camera: (q.get('cam') ?? 'tv') as 'tv', events: () => lm.events, stadium, walkout: wk }),
       q.get('hud') === '0' ? null : createElement('div', { 'data-testid': 'hud', style: { position: 'absolute', left: 8, top: 8, color: '#fff', font: '12px monospace', background: 'rgba(0,0,0,.45)', padding: '2px 6px' } },
         st ? `tick ${st.tick.toFixed(1)} · ${st.fps} fps · ${st.players} Spieler · ${st.drawCalls} Draws · ${Math.round(st.triangles / 1000)}k Dreiecke · ${st.tps} Ticks/s` : '…'));
   }

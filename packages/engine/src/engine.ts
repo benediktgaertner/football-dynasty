@@ -7,7 +7,13 @@ import {
   MAX_SUBSTITUTIONS,
   MAX_SUBSTITUTION_WINDOWS,
   getFormation,
+  loftZ,
   positionFromCoordinates,
+  rollDist,
+  rollFrac,
+  rollRatio,
+  rollVel,
+  type Roll,
   tacticLoadFactor,
   validatePlayerInstructions,
   type Position,
@@ -64,6 +70,11 @@ const Q_SHOT = 0.032;  // Abschluss gegen Torwart: Torwahrscheinlichkeit × e^(Q
 const PARRY_LOOSE = 0.44;
 /** Bewegungen laufen in echter Fußballzeit: Weg je Tick = Geschwindigkeit × 0,1 s. */
 const VIS = TICK_SECONDS;
+/**
+ * Höchstes Anstoßtempo eines flachen Passes (m/s Spielzeit; gezeigt × 1,1 ≈ 40 m/s) – darüber wäre es Schusstempo.
+ * Betrifft nur lange flache Pässe (Mitteltempo über ≈ 25 m/s); 32 m/s wurde gemessen und verworfen (weniger Schüsse/Pässe).
+ */
+const PASS_V0_MAX = 36;
 /** Dauer-Faktor für Ballbehandlung, Laufwege und Reaktionen (in Ticks) */
 const TS = 0.8;
 /** Sekunden Fußballzeit → Ticks */
@@ -183,8 +194,17 @@ interface Flight {
   height?: number;
   /** Art des Balls – nur für die Darstellung (flach, hoch, Flanke, Schuss, Standard) */
   kind?: BallKind;
+  /** Ballweg: Endtempo / Durchschnitt (gleichmäßig verzögert, `rollFrac`); fehlt = gleichförmig */
+  r?: number;
+  /** hoher Pass: Landung (Zeitanteil), danach Aufsetzer und Rollen (`loftZ`) */
+  land?: number;
   resolve: () => void;
 }
+
+/** Reichweite bei Annahme und Abfangen (m): so nah muss ein Spieler am rollenden Ball sein */
+const REACH = 1.2;
+/** Ballübernahme: so nah muss ein Spieler am liegenden/rollenden Ball sein (sonst läuft er hin – der Ball wird nie versetzt) */
+const TAKE = REACH * 1.5;
 
 export type BallKind = 'ground' | 'lofted' | 'through' | 'cross' | 'shot' | 'set_piece';
 
@@ -1111,8 +1131,9 @@ export class MatchEngine {
   private giveBall(p: LivePlayer, hold = 2, force = false, how: TouchKind = 'control'): void {
     // Liegt der Ball nicht beim Spieler, läuft er hin (kein Versetzen des Balls)
     const [bu0, bv0] = this.ballFor(p.side);
-    if (!force && dist(p.u, p.v, bu0, bv0) > 3) {
-      if (this.possession !== p.side) {
+    if (!force && dist(p.u, p.v, bu0, bv0) > TAKE) {
+      const turn = this.possession !== p.side;
+      if (turn) {
         this.regained(p.side);
         this.lastTurnover = this.tick;
         for (const x of this.teams[this.possession].players) x.run = null;
@@ -1120,7 +1141,9 @@ export class MatchEngine {
       }
       this.carrier = null;
       this.flight = null;
-      this.chase = { player: p, then: () => this.giveBall(p, hold, true, how), until: this.tick + sec(5) };
+      // Nach einem Ballgewinn zählen die taktischen Fenster (Gegenpressing, Konter) ab der Ballkontrolle: Der Gewinner
+      // läuft zum liegenden Ball (früher rollte ihm der Ball entgegen) – der Laufweg soll das Fenster nicht aufbrauchen.
+      this.chase = { player: p, then: () => { if (turn) this.lastTurnover = this.tick; this.giveBall(p, hold, true, how); }, until: this.tick + sec(5) };
       return;
     }
     if (this.possession !== p.side) {
@@ -1156,6 +1179,8 @@ export class MatchEngine {
     this.flightInfo = {
       id: ++this.flightSeq, t0: this.tick, t1: this.tick + f.total,
       from: [x(f.fromU), y(f.fromV)], to: [x(f.toU), y(f.toV)], h: round1(f.height ?? 0), kind: f.kind ?? 'ground',
+      ...(f.r !== undefined ? { r: Math.round(f.r * 1000) / 1000 } : {}),
+      ...(f.land !== undefined ? { land: Math.round(f.land * 1000) / 1000 } : {}),
       by: by?.input.id ?? null, target: meta.target?.input.id ?? null, result: meta.result,
       part: meta.kick === 'header' ? 'head' : meta.kick === 'throw' || meta.kick === 'parry' ? 'hand' : 'foot',
     };
@@ -1285,7 +1310,8 @@ export class MatchEngine {
   private goalKick(side: Side): void {
     const gk = this.keeper(this.teams[side]);
     this.stoppage(sec(STOP.goalKick), () => {
-      if (gk) { this.snap(gk, 6, GOAL_V); this.giveBall(gk, Math.round(3 * TS)); }
+      // Neustart nach Schnitt: Ball liegt im Torraum beim Torwart (kein Holweg zum Ball hinter der Linie)
+      if (gk) { this.snap(gk, 6, GOAL_V); this.giveBall(gk, Math.round(3 * TS), true); }
       else this.kickoff(side);
     });
     if (gk) this.restartRun = { p: gk, u: 6, v: GOAL_V };
@@ -1343,7 +1369,7 @@ export class MatchEngine {
     return () => {
       const t = this.teams[poss];
       const c = carrier && carrier.onPitch ? carrier : this.onPitch(poss).find((p) => p.slotPos !== 'GK');
-      if (c) this.giveBall(c, Math.round(2 * TS)); else this.kickoff(t.side);
+      if (c) this.giveBall(c, Math.round(2 * TS), true); else this.kickoff(t.side); // Neustart nach Schnitt
       void side;
     };
   }
@@ -1372,9 +1398,10 @@ export class MatchEngine {
       const f = this.flight;
       f.ticks--;
       const k = 1 - f.ticks / f.total;
-      this.setBallFrom(this.possession, f.fromU + (f.toU - f.fromU) * k, f.fromV + (f.toV - f.fromV) * k);
-      this.ballZ = (f.height ?? 0) * Math.sin(Math.PI * k);
-      if (f.ticks <= 0) { this.flight = null; this.ballZ = 0; f.resolve(); }
+      const s = rollFrac(k, f.r ?? 1);
+      this.setBallFrom(this.possession, f.fromU + (f.toU - f.fromU) * s, f.fromV + (f.toV - f.fromV) * s);
+      this.ballZ = f.land !== undefined ? loftZ(k, f.height ?? 0, f.land, 0) : (f.height ?? 0) * Math.sin(Math.PI * k);
+      if (f.ticks <= 0) { this.flight = null; this.ballZ = 0; this.flightRun = null; f.resolve(); }
       return;
     }
     this.ballZ = 0;
@@ -1382,20 +1409,22 @@ export class MatchEngine {
       const ch = this.chase;
       const [bu, bv] = this.ballFor(ch.player.side);
       const d = dist(ch.player.u, ch.player.v, bu, bv);
-      if (d <= 3 || this.tick >= ch.until || !ch.player.onPitch) {
+      // Der Ball liegt; nur der Spieler läuft (eine neue Richtung bekommt der Ball erst durch einen Kontakt)
+      if (d > TAKE && this.tick >= ch.until && ch.player.onPitch && (ch.ext ?? 0) < 4) {
+        // Zeitlimit erreicht, aber noch nicht am Ball: weiterlaufen statt den Ball zum Spieler zu versetzen
+        ch.until = this.tick + sec(2); ch.ext = (ch.ext ?? 0) + 1;
+        return;
+      }
+      if (d <= TAKE || this.tick >= ch.until || !ch.player.onPitch) {
         this.chase = null;
         if (ch.player.onPitch) ch.then();
-        else { const any = this.onPitch(this.possession).find((p) => p.slotPos !== 'GK'); if (any) this.giveBall(any); }
-      } else {
-        // Ball rollt dem Spieler langsam entgegen
-        const k = Math.min(1, (6 * VIS) / d);
-        this.setBallFrom(ch.player.side, bu + (ch.player.u - bu) * k, bv + (ch.player.v - bv) * k);
+        else { const any = this.nearestField(this.possession); if (any) this.giveBall(any); }
       }
       return;
     }
     const c = this.carrier;
     if (!c || !c.onPitch) {
-      const any = this.onPitch(this.possession).find((p) => p.slotPos !== 'GK');
+      const any = this.nearestField(this.possession);
       if (any) this.giveBall(any); else this.kickoff(this.possession);
       return;
     }
@@ -2006,78 +2035,227 @@ export class MatchEngine {
     const offside = recv.slotPos !== 'GK' && recv.u > offLine - trapShift + 0.3 && recv.u > L / 2 && c.u < recv.u;
     // Ballgeschwindigkeit in „Fernsehtempo“: flache Pässe schneller, hohe Bälle langsamer
     const ballSpeed = opt.gk === 'throw' ? 15 : opt.lofted ? 17 : 20 + Math.min(8, d / 6);
-    const total = Math.max(3, Math.round(d / (ballSpeed * VIS)));
     const fromU = c.u, fromV = c.v;
+    // Treffpunkt: Pass in den Lauf ⇒ Laufziel; sonst kommt der Empfänger dem Ball einen Schritt entgegen
+    let cu = toU, cv = toV;
+    if (!opt.lead && d > 8) { cu = toU + ((fromU - toU) / d) * 1.0; cv = toV + ((fromV - toV) / d) * 1.0; }
+    const D = Math.max(0.5, dist(fromU, fromV, cu, cv));
+    const total = Math.max(3, Math.round(D / (ballSpeed * VIS)));
+    // Fußkontakt legt Richtung und Tempo fest; danach gleichmäßig langsamer (flach: am Treffpunkt ≈ 55 % des Mittels)
+    const air = !!opt.lofted || opt.gk === 'throw';
+    // Anstoßtempo flacher Pässe höchstens PASS_V0_MAX (lange Pässe verzögern dafür weniger; Flugdauer unverändert)
+    const r = air ? 0.8 : Math.min(1, Math.max(0.55, 2 - (PASS_V0_MAX * VIS * total) / D));
+    const vm = D / total;
+    const roll: Roll = { v0: (2 - r) * vm, a: (2 * (1 - r) * vm) / total };
+    const du = (cu - fromU) / D, dv = (cv - fromV) / D;
+    const height = opt.lofted ? Math.min(9, d / 5) : opt.gk === 'throw' ? 1.6 : d > 30 ? 1.5 : 0;
+    const land = opt.lofted ? 0.86 : undefined;
+    const kind: BallKind = opt.lofted ? 'lofted' : recv.u > c.u + 12 ? 'through' : 'ground';
+    const dt = this.teams[OTHER[t.side]];
     this.carrier = null;
-    this.launch({
-      fromU, fromV, toU, toV, ticks: total, total, height: opt.lofted ? Math.min(9, d / 5) : opt.gk === 'throw' ? 1.6 : d > 30 ? 1.5 : 0, kind: opt.lofted ? 'lofted' : recv.u > c.u + 12 ? 'through' : 'ground',
-      resolve: () => {
+    // Abschnitt des Ballwegs bis Tick k (Ende bei (eu, ev)) – Teil derselben gleichmäßig verzögerten Bewegung
+    const seg = (k: number, resolve: () => void, target: LivePlayer | null, result: FlightResult, eu?: number, ev?: number) => {
+      const sk = rollDist(roll, k);
+      this.launch({
+        fromU, fromV, toU: eu ?? fromU + du * sk, toV: ev ?? fromV + dv * sk, ticks: k, total: k, height, kind,
+        r: rollRatio(roll, 0, k), ...(land !== undefined ? { land: Math.min(1, (land * total) / k) } : {}), resolve,
+      }, c, { kick: opt.gk === 'throw' ? 'throw' : 'pass', target, result });
+    };
+    const onArrive = () => {
+      if (success) {
+        t.stats.passesCompleted++; c.stats.passesCompleted++;
+        // Verdichtete Partie: kurze Ballstafetten zwischen den gezeigten Aktionen werden mitgezählt
+        if (pressure > 4 && toU < 80 && !opt.lofted) {
+          const extra = this.rng.int(4, 9);
+          t.stats.passes += extra; t.stats.passesCompleted += extra; c.stats.passes += extra; c.stats.passesCompleted += extra;
+        }
+        this.lastPasser = { id: c.input.id, tick: this.tick };
+        if (opt.through) this.diagnostics[t.side].throughBallsCompleted++;
+      }
+      // Ballannahme unter Druck: Dribbling (Ballkontrolle) und Mentalität
+      const rp = this.nearestOpponent(recv);
+      if (!opt.finish && rp.op && rp.d < 2.2) {
+        const miss = (0.16 * (1 - this.skill(recv, 'dribbling') / 99) + (opt.lofted ? 0.05 : 0)) * (1.3 - this.skill(recv, 'mentality') / 99 * 0.6) * clamp(Math.exp((this.skill(rp.op, 'defending') - this.skill(recv, 'dribbling')) / 22), 0.4, 2.5);
+        if (this.rng.next() < miss) { rp.op.stats.interceptions++; this.giveBall(rp.op, Math.round(4 * TS), false, 'intercept'); return; }
+      }
+      if (!opt.lead) this.receiveFacing(recv, fromU, fromV);
+      this.giveBall(recv, this.holdFor(t));
+      if (opt.finish) { this.holdTicks = Math.round(1 * TS); this.shoot(recv, t, expectedGoals(recv.u, recv.v) * 1.1, this.nearestOpponent(recv).d, false); return; }
+      if (this.wallPass && this.wallPass.receiver === recv) this.holdTicks = Math.round(3 * TS);
+      if (opt.through) this.holdTicks = Math.round(2 * TS);
+    };
+    if (offside || success) {
+      // Empfänger läuft zum Treffpunkt; ist er nicht rechtzeitig da, rollt der Ball weiter (kein Versetzen, kein Warten)
+      this.flightRun = { p: recv, u: cu, v: cv };
+      seg(total, () => {
         if (offside) {
           t.stats.offsides++;
           this.log({ type: 'offside', side: t.side, playerId: recv.input.id, text: `Abseits – ${recv.input.name}` });
-          const dt = this.teams[OTHER[t.side]];
           this.stoppage(sec(STOP.offside), () => {
             const dp = [...this.onPitch(dt.side)].filter((p) => p.slotPos !== 'GK').sort((a, b) => a.u - b.u)[0];
-            if (dp) this.giveBall(dp, Math.round(6 * TS)); else this.kickoff(dt.side);
+            if (dp) this.giveBall(dp, Math.round(6 * TS), true); else this.kickoff(dt.side); // Freistoß nach Schnitt
           });
           return;
         }
-        if (success) {
-          t.stats.passesCompleted++; c.stats.passesCompleted++;
-          // Verdichtete Partie: kurze Ballstafetten zwischen den gezeigten Aktionen werden mitgezählt
-          if (pressure > 4 && toU < 80 && !opt.lofted) {
-            const extra = this.rng.int(4, 9);
-            t.stats.passes += extra; t.stats.passesCompleted += extra; c.stats.passes += extra; c.stats.passesCompleted += extra;
-          }
-          this.lastPasser = { id: c.input.id, tick: this.tick };
-          // Ballannahme: der Empfänger läuft zum Ball (kein Versetzen von Spielern)
-          if (opt.through) this.diagnostics[t.side].throughBallsCompleted++;
-          this.whenReached(recv, () => {
-            // Ballannahme unter Druck: Dribbling (Ballkontrolle) und Mentalität
-            const rp = this.nearestOpponent(recv);
-            if (!opt.finish && rp.op && rp.d < 2.2) {
-              const miss = (0.16 * (1 - this.skill(recv, 'dribbling') / 99) + (opt.lofted ? 0.05 : 0)) * (1.3 - this.skill(recv, 'mentality') / 99 * 0.6) * clamp(Math.exp((this.skill(rp.op, 'defending') - this.skill(recv, 'dribbling')) / 22), 0.4, 2.5);
-              if (this.rng.next() < miss) { rp.op.stats.interceptions++; this.giveBall(rp.op, Math.round(4 * TS), false, 'intercept'); return; }
-            }
-            if (!opt.lead) this.receiveFacing(recv, fromU, fromV);
-            this.giveBall(recv, this.holdFor(t));
-            if (opt.finish) { this.holdTicks = Math.round(1 * TS); this.shoot(recv, t, expectedGoals(recv.u, recv.v) * 1.1, this.nearestOpponent(recv).d, false); return; }
-            if (this.wallPass && this.wallPass.receiver === recv) this.holdTicks = Math.round(3 * TS);
-            if (opt.through) this.holdTicks = Math.round(2 * TS);
-          });
-          return;
-        }
-        if (this.wallPass?.receiver === recv) this.wallPass = null;
-        // Fehlpass: Seitenaus oder abgefangen
-        if (toV < 2 || toV > W - 2 || this.rng.next() < 0.12) {
-          const dt = this.teams[OTHER[t.side]];
-          // Einwerfer: nächster Spieler läuft schon während der Unterbrechung an die Seitenlinie
-          const near = this.nearestToPoint(dt.side, L - toU, W - toV);
-          const iu = clamp(L - toU, 3, L - 3), iv = clamp(W - toV, 0.5, W - 0.5);
-          this.stoppage(sec(STOP.throwIn), () => {
-            const thrower = near?.onPitch ? near : this.nearestToPoint(dt.side, L - toU, W - toV);
-            if (thrower) { this.snap(thrower, iu, iv); this.giveBall(thrower, Math.round(6 * TS)); } else this.kickoff(dt.side);
-          });
-          if (near) this.restartRun = { p: near, u: iu, v: iv };
-          return;
-        }
-        const interceptor = this.nearestToPoint(OTHER[t.side], L - (fromU + toU) / 2 - (toU - fromU) * 0.25, W - (fromV + toV) / 2);
-        if (interceptor) { interceptor.stats.interceptions++; this.giveBall(interceptor, Math.round(6 * TS), false, 'intercept'); }
-      },
-    }, c, { kick: opt.gk === 'throw' ? 'throw' : 'pass', target: recv, result: offside ? 'offside' : success ? 'ok' : 'lost' });
+        this.rollOn(t.side, recv, onArrive, du, dv, rollVel(roll, total), roll.a, 'own');
+      }, recv, offside ? 'offside' : 'ok', cu, cv);
+      return;
+    }
+    if (this.wallPass?.receiver === recv) this.wallPass = null;
+    // Fehlpass ins Seitenaus: Ball läuft am Empfänger vorbei über die nächste Seitenlinie
+    if (toV < 2 || toV > W - 2 || this.rng.next() < 0.12) {
+      const xu = clamp(toU + (toU - fromU) * 0.15, 3, L - 3), xv = toV < W / 2 ? -0.3 : W + 0.3;
+      const dx = Math.max(0.5, dist(fromU, fromV, xu, xv));
+      const tx = Math.max(3, Math.round(dx / (ballSpeed * VIS)));
+      const near = this.nearestToPoint(dt.side, L - xu, W - xv);
+      const iu = clamp(L - xu, 3, L - 3), iv = clamp(W - xv, 0.5, W - 0.5);
+      this.launch({ fromU, fromV, toU: xu, toV: xv, ticks: tx, total: tx, height, kind, r: Math.min(1, Math.max(0.5, 2 - (PASS_V0_MAX * VIS * tx) / dx)), resolve: () => {
+        this.stoppage(sec(STOP.throwIn), () => {
+          const thrower = near?.onPitch ? near : this.nearestToPoint(dt.side, iu, iv);
+          if (thrower) { this.snap(thrower, iu, iv); this.giveBall(thrower, Math.round(6 * TS)); } else this.kickoff(dt.side);
+        });
+        // Einwerfer: nächster Spieler läuft schon während der Unterbrechung an die Seitenlinie
+        if (near) this.restartRun = { p: near, u: iu, v: iv };
+      } }, c, { kick: opt.gk === 'throw' ? 'throw' : 'pass', target: recv, result: 'lost' });
+      return;
+    }
+    // Abgefangen: wer den Ball auf seinem Weg zuerst erreicht (hoher Ball erst nach der Landung); dort ändert er die Richtung
+    // frühestens ab der Hälfte des Weges (in der Passbahn, nicht am Fuß des Passgebers) bzw. nach der Landung
+    const kMin = land !== undefined ? Math.max(3, Math.ceil(land * total) - 1) : Math.max(3, Math.round(total * 0.5));
+    const opps = this.onPitch(dt.side).filter((p) => p.slotPos !== 'GK' || cu > L - 18);
+    const hit = this.firstReach(t.side, fromU, fromV, du, dv, roll, opps, kMin, total + sec(2.5));
+    const intercept = (p: LivePlayer) => () => { p.stats.interceptions++; this.giveBall(p, Math.round(6 * TS), false, 'intercept'); };
+    if (hit) {
+      this.flightRun = { p: hit.p, u: L - hit.u, v: W - hit.v };
+      seg(hit.k, () => this.rollOn(t.side, hit.p, intercept(hit.p), du, dv, rollVel(roll, hit.k), roll.a, 'opp'), hit.p, 'lost', hit.u, hit.v);
+      return;
+    }
+    // Keiner rechtzeitig am Ballweg: Ball läuft bis zum Treffpunkt und darüber hinaus, bis ihn jemand erreicht
+    const interceptor = this.nearestToPoint(dt.side, L - cu, W - cv);
+    if (interceptor) this.flightRun = { p: interceptor, u: L - cu, v: W - cv };
+    seg(total, () => this.rollOn(t.side, interceptor, interceptor ? intercept(interceptor) : () => {}, du, dv, rollVel(roll, total), roll.a, 'opp'), interceptor, 'lost', cu, cv);
+  }
+
+  /** Ticks, bis p den Punkt (u, v) (Rahmen `side`) bis auf Reichweite erreicht (mit Reaktion und Antritt) */
+  private reachTicks(p: LivePlayer, side: Side, u: number, v: number): number {
+    const [pu, pv] = this.posIn(p, side);
+    return Math.max(0, dist(pu, pv, u, v) - REACH) / (this.speed(p) * 0.85 * VIS) + 3;
+  }
+
+  /**
+   * Wer erreicht den rollenden Ball zuerst? Ball ab (fu, fv) in Richtung (du, dv) (Rahmen `side`), Bewegung `m`,
+   * geprüft von Tick kMin bis kMax bzw. bis der Ball liegt oder ins Aus geht. Bei Gleichstand gewinnt die Reihenfolge in `cands`.
+   */
+  private firstReach(side: Side, fu: number, fv: number, du: number, dv: number, m: Roll, cands: LivePlayer[], kMin: number, kMax: number): { p: LivePlayer; k: number; u: number; v: number } | null {
+    const stop = m.a > 0 ? Math.ceil(m.v0 / m.a) : kMax;
+    for (let k = kMin; k <= Math.min(kMax, stop); k++) {
+      const s = rollDist(m, k);
+      const u = fu + du * s, v = fv + dv * s;
+      if (u < 0 || u > L || v < 0 || v > W) return null;
+      for (const p of cands) if (p.onPitch && this.reachTicks(p, side, u, v) <= k) return { p, k, u, v };
+    }
+    return null;
+  }
+
+  /**
+   * Abschnittsende eines Abspiels: Steht `who` am Ball, folgt `then`. Sonst rollt der Ball auf seiner Linie weiter
+   * (gleiche Verzögerung), bis ihn der Erste erreicht, er ins Aus geht oder liegen bleibt – keine Richtungsänderung ohne
+   * Kontakt. `team`: wer ihn erreichen darf (gelungener Pass: nur Mitspieler, Fehlpass: nur Gegner) – der beim Abspiel
+   * ausgewürfelte Ausgang bleibt (Balance), sichtbar wird er durch die tatsächliche Berührung. Rahmen `side` = Passgeber.
+   */
+  private rollOn(side: Side, who: LivePlayer | null, then: () => void, du: number, dv: number, v: number, a: number, team: 'own' | 'opp'): void {
+    const [bu, bv] = this.ballFor(side);
+    if (who && who.onPitch) {
+      const [wu, wv] = this.posIn(who, side);
+      if (dist(wu, wv, bu, bv) <= TAKE) { then(); return; }
+    }
+    const m: Roll = { v0: v, a: Math.max(a, 0.01) };
+    if (v < 0.12) {
+      // Ball liegt: der Vorgesehene holt ihn, wenn er nicht deutlich weiter weg ist als der Nächste seiner Mannschaft
+      const ts = team === 'own' ? side : OTHER[side];
+      const [nu, nv] = ts === side ? [bu, bv] : [L - bu, W - bv];
+      const n = this.nearestToPoint(ts, nu, nv);
+      const whoOk = !!who && who.onPitch && (!n || n === who || dist(...this.posIn(who, side), bu, bv) <= dist(...this.posIn(n, side), bu, bv) + 2);
+      if (whoOk) this.whenReached(who!, then);
+      else if (n) this.whenReached(n, () => this.giveBall(n, Math.round(4 * TS), false, team === 'own' ? 'control' : 'intercept'));
+      return;
+    }
+    const all = this.onPitch(team === 'own' ? side : OTHER[side]).filter((p) => p.slotPos !== 'GK' || dist(...this.posIn(p, side), bu, bv) < 14);
+    const cands = (who ? [who, ...all.filter((p) => p !== who)] : all).sort((x, y) => (x === who ? -0.5 : 0) + dist(...this.posIn(x, side), bu, bv) - dist(...this.posIn(y, side), bu, bv) - (y === who ? -0.5 : 0));
+    const stop = Math.ceil(m.v0 / m.a);
+    const hit = this.firstReach(side, bu, bv, du, dv, m, cands, 1, stop);
+    // Weiterrollen ohne neuen Kontakt (by = null: keine Schussbewegung in der Darstellung)
+    // Bleibt der Ball vor dem Ende liegen (Stillstand zwischen zwei Ticks), zwei Stücke: bis zum letzten ganzen Tick mit
+    // unverändertem Ballweg (exakter Anschluss an den Pass), danach das kurze Auslaufen
+    const cont = (k: number, eu: number, ev: number, target: LivePlayer | null, result: FlightResult, resolve: () => void) => {
+      const meta = { kick: 'pass' as const, target, result };
+      const k1 = Math.floor(m.v0 / m.a - 1e-9);
+      if (k1 >= 1 && k > k1) {
+        const s1 = rollDist(m, k1), pu = bu + du * s1, pv = bv + dv * s1;
+        this.launch({ fromU: bu, fromV: bv, toU: pu, toV: pv, ticks: k1, total: k1, height: 0, kind: 'ground', r: rollRatio(m, 0, k1), resolve: () => {
+          this.launch({ fromU: pu, fromV: pv, toU: eu, toV: ev, ticks: k - k1, total: k - k1, height: 0, kind: 'ground', r: rollRatio(m, k1, k), resolve }, null, meta);
+        } }, null, meta);
+        return;
+      }
+      this.launch({ fromU: bu, fromV: bv, toU: eu, toV: ev, ticks: k, total: k, height: 0, kind: 'ground', r: rollRatio(m, 0, k), resolve }, null, meta);
+    };
+    if (hit) {
+      const p = hit.p;
+      this.flightRun = { p, u: p.side === side ? hit.u : L - hit.u, v: p.side === side ? hit.v : W - hit.v };
+      const take = p === who ? then : p.side === side ? () => this.giveBall(p, Math.round(4 * TS)) : () => { p.stats.interceptions++; this.giveBall(p, Math.round(6 * TS), false, 'intercept'); };
+      // Am Treffpunkt: in Reichweite ⇒ Kontakt; sonst rollt der Ball mit seinem Resttempo auf der Linie weiter
+      cont(hit.k, hit.u, hit.v, p, p.side === side ? 'ok' : 'lost', () => {
+        const [pu, pv] = this.posIn(p, side);
+        if (dist(pu, pv, ...this.ballFor(side)) <= TAKE) take();
+        else this.rollOn(side, p, take, du, dv, rollVel(m, hit.k), m.a, team);
+      });
+      return;
+    }
+    // Niemand erreicht ihn: bis zum Aus (Einwurf/Abstoß für den Gegner) bzw. bis er liegen bleibt
+    let kOut = -1;
+    for (let k = 1; k <= stop; k++) {
+      const s = rollDist(m, k), u = bu + du * s, w = bv + dv * s;
+      if (u < -0.2 || u > L + 0.2 || w < -0.2 || w > W + 0.2) { kOut = k; break; }
+    }
+    const opp = this.teams[OTHER[side]];
+    if (kOut > 0) {
+      const s = rollDist(m, kOut), ou = bu + du * s, ov = bv + dv * s;
+      cont(kOut, ou, ov, null, 'lost', () => {
+        if (ou > L) { this.goalKick(opp.side); return; }
+        if (ou < 0) { this.corner(opp); return; }
+        const iu = clamp(L - ou, 3, L - 3), iv = clamp(W - ov, 0.5, W - 0.5);
+        const near = this.nearestToPoint(opp.side, iu, iv);
+        this.stoppage(sec(STOP.throwIn), () => {
+          const thrower = near?.onPitch ? near : this.nearestToPoint(opp.side, iu, iv);
+          if (thrower) { this.snap(thrower, iu, iv); this.giveBall(thrower, Math.round(6 * TS)); } else this.kickoff(opp.side);
+        });
+        if (near) this.restartRun = { p: near, u: iu, v: iv };
+      });
+      return;
+    }
+    const s = rollDist(m, stop);
+    cont(stop, bu + du * s, bv + dv * s, who, team === 'own' ? 'ok' : 'lost', () => this.rollOn(side, who, then, du, dv, 0, a, team));
   }
 
   private wallPass: { receiver: LivePlayer; giverId: string; at: number } | null = null;
-  private chase: { player: LivePlayer; then: () => void; until: number } | null = null;
+  private chase: { player: LivePlayer; then: () => void; until: number; ext?: number } | null = null;
 
   /** Ball liegt am Zielpunkt; Aktion erst, wenn der Spieler ihn erreicht */
   private whenReached(p: LivePlayer, then: () => void): void {
     const [bu, bv] = this.ballFor(p.side);
-    if (dist(p.u, p.v, bu, bv) <= 3) { then(); return; }
+    if (dist(p.u, p.v, bu, bv) <= TAKE) { then(); return; }
     this.carrier = null;
     this.chase = { player: p, then, until: this.tick + sec(4) };
   }
   private ballZ = 0;
+
+  /** Feldspieler der Mannschaft, der dem Ball am nächsten ist (Ersatz, wenn niemand am Ball ist) */
+  private nearestField(side: Side): LivePlayer | null {
+    const [bu, bv] = this.ballFor(side);
+    let best: LivePlayer | null = null; let bd = Infinity;
+    for (const p of this.onPitch(side)) { if (p.slotPos === 'GK') continue; const d = dist(p.u, p.v, bu, bv); if (d < bd) { bd = d; best = p; } }
+    return best;
+  }
 
   private nearestToPoint(side: Side, u: number, v: number): LivePlayer | null {
     let best: LivePlayer | null = null; let bd = Infinity;
@@ -2254,6 +2432,7 @@ export class MatchEngine {
           this.shoot(target, t, expectedGoals(target.u, target.v, !crossLow) * 0.95, 2.5, !crossLow);
         } else {
           if (marker) { marker.stats.interceptions++; this.giveBall(marker, Math.round(2 * TS), false, 'clear'); }
+          else { const clr = this.nearestToPoint(dt.side, L - aim[0]!, W - aim[1]!); if (clr) this.giveBall(clr, Math.round(2 * TS), false, clr.slotPos === 'GK' ? 'catch' : 'clear'); }
         }
       },
     }, c, { kick: 'cross', target: target ?? null });

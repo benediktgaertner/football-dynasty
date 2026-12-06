@@ -9,6 +9,7 @@ import { Button, Card, ErrorBanner, Pill, Shell, Spinner } from '../components/u
 import { seasonApi, type ClubRef, type DashboardData, type MatchdayState, type SlotFixture } from '../lib/seasonApi';
 import { ClubLink, ClubLogo, PlayerLink } from '../components/links';
 import { requireSupabase } from '../lib/supabase';
+import { prefs, stadiumSound } from '../lib/stadiumSound';
 
 const STATUS: Record<string, string> = { scheduled: 'Anstoß offen', live: 'Läuft', finished: 'Beendet', released: 'Beendet' };
 /** KI-gegen-KI-Partien: Ergebnis wird serverseitig berechnet und erst mit der gemeinsamen Freigabe sichtbar */
@@ -197,7 +198,11 @@ export function Matchday() {
                     {slot.state === 'pending' && <Button variant="secondary" onClick={() => navigate(`/w/${worldId}/team?tab=tactics`)}>Spielvorbereitung</Button>}
                     {slot.state === 'live' && (f.status === 'scheduled' || f.status === 'live') && (
                       <>
-                        <Button busy={busy === 'live' + f.id} disabled={issues.length > 0} title={issues.length > 0 ? 'Startelf enthält nicht einsatzberechtigte Spieler' : undefined} onClick={() => act('live' + f.id, async () => { await seasonApi.decide(f.id, 'live'); navigate(`/w/${worldId}/match/${f.id}`); })}>Spiel starten</Button>
+                        <Button busy={busy === 'live' + f.id} disabled={issues.length > 0} title={issues.length > 0 ? 'Startelf enthält nicht einsatzberechtigte Spieler' : undefined} onClick={() => {
+                          // Ton im Klick freischalten (Autoplay-Regeln): Hymne und Stadionton laufen ab dem Einstieg, sofern nicht stummgeschaltet
+                          if (prefs.sound) void stadiumSound.unlock();
+                          act('live' + f.id, async () => { await seasonApi.decide(f.id, 'live'); navigate(`/w/${worldId}/match/${f.id}`); });
+                        }}>Spiel starten</Button>
                         {f.status === 'scheduled' && <Button variant="secondary" busy={busy === 'skip' + f.id} onClick={() => act('skip' + f.id, async () => { await seasonApi.decide(f.id, 'skip'); await seasonApi.simulate(worldId); })}>Überspringen</Button>}
                       </>
                     )}

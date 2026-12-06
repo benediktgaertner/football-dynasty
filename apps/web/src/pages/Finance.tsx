@@ -126,7 +126,7 @@ export function Finance() {
       <FanShop worldId={worldId} onChange={() => void load()} />
       <div className="mt-4">
         <StadiumDesigner name={data.stadium.name} capacity={data.stadium.capacity} attendance={data.last_attendance?.attendance ?? null}
-          design={data.stadium.design ?? {}} homeColors={colors} worldId={worldId}
+          design={data.stadium.design ?? {}} homeColors={colors} worldId={worldId} clubId={data.stadium.club_id}
           expansion={quote && !quote.max && quote.next_capacity ? { capacity: quote.next_capacity, cost: quote.cost ?? null } : null}
           onSave={async (name, design) => { await seasonApi.saveStadiumDesign(worldId, name, design); await load(); }} />
       </div>

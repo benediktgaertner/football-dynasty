@@ -12,10 +12,13 @@ import type { Director } from './director';
 import type { Timeline } from './timeline';
 import { TICK_S } from './timeline';
 import { PL, PW } from './stadium';
+import { loftZ, rollFrac } from '@fd/shared';
 
 export const BALL_R = 0.11;
 
 const ease = (x: number) => (x <= 0 ? 0 : x >= 1 ? 1 : x * x * (3 - 2 * x));
+/** Abspiel zu einem Mitspieler (kein Schuss, keine Flanke/Standard): Ballweg kommt vollständig vom Server */
+const isPass = (f: FlightInfo) => f.kind === 'ground' || f.kind === 'through' || f.kind === 'lofted';
 
 export interface BallState { p: [number, number, number]; mode: 'flight' | 'feet' | 'hands' | 'loose'; flight: FlightInfo | null }
 
@@ -74,11 +77,16 @@ export class BallModel {
     return BALL_R;
   }
 
-  /** Endpunkt: Kontaktpunkt des Annehmenden/Torwarts, sobald geplant (weich eingeblendet), sonst Serverziel */
+  /**
+   * Endpunkt: bei Pässen fest das Serverziel (dort trifft der Ball den Annehmenden bzw. wird abgefangen – der Ball läuft auf
+   * seiner Linie, der Spieler kommt zum Ball). Schüsse, Flanken, Standards: Kontaktpunkt des Torwarts/Kopfballspielers,
+   * sobald geplant (weich eingeblendet), sonst Serverziel.
+   */
   private end(f: FlightInfo, T: number): [number, number, number] {
     const base: [number, number, number] = [f.to[0], f.to[1], this.endHeight(f)];
     // Tor: Ball fliegt bis ins Netz
     if (f.result === 'goal') { base[0] = f.to[0] > PL / 2 ? PL + 0.9 : -0.9; base[2] = Math.min(2.0, Math.max(0.25, f.h)); return base; }
+    if (isPass(f)) return base;
     const c = this.dir.catchPoint(f.id);
     if (!c) return base;
     const w = ease((T - c.known) / 4);
@@ -98,6 +106,14 @@ export class BallModel {
       fx = tau * (1.08 - 0.08 * tau);
       const arc = f.part === 'head' ? 0.25 : Math.min(1.2, Math.max(0.1, (f.h > 2 ? 1.6 : 0.35) * Tsec));
       z = S[2] + (E[2] - S[2]) * tau + 4 * arc * tau * (1 - tau);
+    } else if (isPass(f) && f.land !== undefined) {
+      // hoher Pass (Server-Ballweg): Bogen bis zur Landung, kleiner Aufsetzer, rollt dem Empfänger entgegen
+      fx = rollFrac(tau, f.r ?? 1);
+      z = loftZ(tau, Math.max(f.h, 1.2), f.land, BALL_R) + (S[2] - BALL_R) * Math.max(0, 1 - tau / Math.max(0.05, f.land));
+    } else if (isPass(f) && f.r !== undefined && f.h <= 0.6) {
+      // flacher Pass (Server-Ballweg): Tempo vom Fußkontakt, gleichmäßige Reibung – identisch mit der Simulation
+      fx = rollFrac(tau, f.r);
+      z = BALL_R + (S[2] - BALL_R) * Math.max(0, 1 - tau * 6);
     } else if (f.h > 1.8 || f.kind === 'cross' || f.kind === 'lofted') {
       // hoher Ball: Parabel; lange Bälle ohne Kopfball-/Brustannahme setzen kurz vor dem Ziel auf und rollen aus
       const apex = Math.max(f.h, 1.2);
@@ -113,13 +129,12 @@ export class BallModel {
         z = BALL_R + 4 * apex * 0.07 * u * (1 - u);
       }
     } else if (f.h > 0.6) {
-      // halbhoch gespielter Ball (scharf, flach über den Rasen)
-      fx = tau * (1.12 - 0.12 * tau);
+      // halbhoch gespielter Ball (scharf, flach über den Rasen; Abwurf)
+      fx = isPass(f) && f.r !== undefined ? rollFrac(tau, f.r) : tau * (1.12 - 0.12 * tau);
       z = S[2] + (E[2] - S[2]) * tau + 4 * f.h * 0.6 * tau * (1 - tau);
     } else {
-      // flach: rollt mit gleichmäßiger Verzögerung (am Ziel noch nicht ganz liegen geblieben)
-      const beta = 0.55;
-      fx = (tau * (2 - beta * tau)) / (2 - beta);
+      // flach (Server ohne Ballweg): rollt mit gleichmäßiger Verzögerung, Endtempo ≈ 0,62 × Durchschnitt
+      fx = rollFrac(tau, f.r ?? 0.62);
       z = BALL_R + (S[2] - BALL_R) * Math.max(0, 1 - tau * 6);
     }
     out[0] = S[0] + dx * fx; out[1] = S[1] + dy * fx; out[2] = Math.max(BALL_R, z);
@@ -199,7 +214,14 @@ export class BallModel {
     const st = this.state;
     const p = st.p;
     const f = this.tl.flightAt(T);
-    const carrier = this.tl.carrierAt(T);
+    let carrier = this.tl.carrierAt(T);
+    // Pass gerade angekommen, das nächste Serverbild (alle 2 Ticks) meldet den Annehmenden noch nicht: Ball bleibt
+    // am Fuß des Annehmenden statt kurz als „freier Ball“ dem Serverweg zu folgen
+    if (!f && !carrier) {
+      const lf = this.tl.lastFlightBefore(T, 2.5);
+      const nx = lf && isPass(lf) && lf.target ? this.tl.carrierAt(T + 2) : null;
+      if (nx && nx === lf!.target) carrier = nx;
+    }
     const cc = carrier ? this.dir.players.get(carrier) : null;
     this.jumped = false;
     if (!f && !(cc && cc.visible) && this.aftermath(T, p)) {
@@ -225,6 +247,10 @@ export class BallModel {
     } else {
       st.flight = null;
       this.tl.ball(T, p);
+      // Im nächsten Serverbild hat ihn ein Spieler: Ball bleibt bis dahin liegen (nicht zum Spieler hin interpolieren –
+      // der Spieler macht den Schritt zum Ball, siehe Director.reachTo)
+      const fr = this.tl.frameAt(T);
+      if (fr && !fr.s.carrier && this.tl.carrierAt(T + 2)) { p[0] = fr.s.ball[0]; p[1] = fr.s.ball[1]; p[2] = fr.s.ball[2] ?? 0; }
       p[2] = Math.max(BALL_R, p[2]);
       st.mode = 'loose';
       // freier Ball, den gleich jemand spielt (zweiter Ball, Abpraller): Ball läuft in dessen Kontaktpunkt

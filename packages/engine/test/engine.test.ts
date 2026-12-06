@@ -127,7 +127,8 @@ describe('Match Engine', () => {
 
   it('Kalibrierung: realistische Tore, stärkeres Team gewinnt häufiger, Heimvorteil', () => {
     let goals = 0, strong = 0, home = 0, away = 0;
-    const n = 30;
+    // 60 Partien: Bei 30 schwankt Heim/Auswärts zu stark (Seeds c0–c29 seit dem Passflug 8:14, über 330 Seeds 162:80)
+    const n = 60;
     for (let i = 0; i < n; i++) {
       const eq = simulate({ seed: `c${i}`, home: buildTestTeam(`hc${i}`, 70), away: buildTestTeam(`ac${i}`, 70), homeAdvantage: 0.01 });
       goals += eq.score[0] + eq.score[1];

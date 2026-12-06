@@ -197,6 +197,10 @@ export interface FlightInfo {
   result?: FlightResult;
   /** Körperteil beim Abspiel */
   part: 'foot' | 'head' | 'hand';
+  /** Ballweg (@fd/shared ballPath): Endtempo/Durchschnittstempo – fehlt = gleichförmig (1) */
+  r?: number;
+  /** Zeitanteil der Landung eines hohen Balls (danach Aufsetzer, Rollen) – fehlt = symmetrischer Bogen */
+  land?: number;
 }
 
 /** Startelf mit Formation (Feldkoordinaten 0–100, wie in den Taktikprofilen) */

@@ -26,3 +26,4 @@ export * from './world/europe.js';
 export * from './world/country.js';
 export * from './avatar.js';
 export * from './tactics.js';
+export * from './ballPath.js';

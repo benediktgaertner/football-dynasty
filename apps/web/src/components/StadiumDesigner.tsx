@@ -2,9 +2,10 @@ import { lazy, Suspense, useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
 import type { StadiumDesign } from '../lib/matchClient';
 import {
-  DESIGN_BASE, MOW_LABEL, SHAPE_LABEL, SIDE_LABEL, STAND_SIDES, autoTiers, resolveDesign, stadiumLayout, toStoredDesign,
+  MOW_LABEL, SHAPE_LABEL, SIDE_LABEL, STAND_SIDES, autoTiers, resolveDesign, stadiumLayout, toStoredDesign,
   type MowPattern, type ResolvedDesign, type StadiumShape, type StandSide,
 } from '../match3d/stadiumLayout';
+import { STADIUM_TYPES, stadiumTypeFor, typedDesign } from '../match3d/stadiumTypes';
 import { Button, Card, TextInput } from './ui';
 
 // three.js nur laden, wenn der Editor sichtbar ist
@@ -22,21 +23,35 @@ const fmt = (n: number) => n.toLocaleString('de-DE');
  * mit Form, Tribünenseiten (vorhanden/Höhe/Ränge), Rasen, Linien, Netz und Farben.
  * Die Größe kommt ausschließlich aus der Kapazität (Ausbau unter Finanzen); das Design verteilt sie nur.
  */
-export function StadiumDesigner({ name, capacity, attendance, design, homeColors, onSave, worldId, expansion }: {
+export function StadiumDesigner({ name, capacity, attendance, design, homeColors, onSave, worldId, expansion, clubId = null }: {
   name: string; capacity: number; attendance: number | null; design: StadiumDesign; homeColors: [string, string];
+  /** Verein: Stadiontyp (stabil aus Vereins-ID und Größe, solange nicht im Editor festgelegt) und Rasenprofil */
+  clubId?: string | null;
   onSave: (name: string, design: StadiumDesign) => Promise<void>;
   worldId?: string;
   /** nächste Ausbaustufe (bestehende Kosten aus dem Ausbau-Angebot) */
   expansion?: { capacity: number; cost: number | null } | null;
 }) {
   const [n, setN] = useState(name);
-  const [d, setD] = useState<ResolvedDesign>(() => resolveDesign(design));
+  // Typ: gespeichert oder automatisch; das Design startet mit den Vorgaben des Typs (wie im Spiel)
+  const autoType = stadiumTypeFor(clubId, capacity, design);
+  const [typeId, setTypeId] = useState(autoType.id);
+  const [d, setD] = useState<ResolvedDesign>(() => resolveDesign(typedDesign(design, autoType)));
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<string | null>(null);
   const [preview, setPreview] = useState(attendance ? Math.min(1, attendance / capacity) : 0.75);
   const [showExpansion, setShowExpansion] = useState(false);
   const [view, setView] = useState<{ kind: View; n: number }>({ kind: 'oblique', n: 0 });
-  useEffect(() => { setN(name); setD(resolveDesign(design)); }, [name, design]);
+  useEffect(() => {
+    const t = stadiumTypeFor(clubId, capacity, design);
+    setN(name); setTypeId(t.id); setD(resolveDesign(typedDesign(design, t)));
+  }, [name, design, clubId, capacity]);
+  /** anderer Typ: Form, Seiten, Farben und Dach vom Typ; Rasen, Linien und Netz bleiben */
+  const pickType = (id: number) => {
+    const t = STADIUM_TYPES.find((x) => x.id === id) ?? autoType;
+    setTypeId(t.id);
+    setD((x) => ({ ...resolveDesign(typedDesign({ type: t.id }, t)), grass: x.grass, mow: x.mow, lines: x.lines, net: x.net, net2: x.net2, club_colors: x.club_colors }));
+  };
   const set = (p: Partial<ResolvedDesign>) => setD((x) => ({ ...x, ...p }));
   const setSide = (k: StandSide, p: Partial<ResolvedDesign['sides'][StandSide]>) => setD((x) => {
     const sides = { ...x.sides, [k]: { ...x.sides[k], ...p } };
@@ -45,7 +60,8 @@ export function StadiumDesigner({ name, capacity, attendance, design, homeColors
     return { ...x, sides };
   });
   const cap = showExpansion && expansion ? expansion.capacity : capacity;
-  const stored = useMemo(() => toStoredDesign(d), [d]);
+  // gespeichert wird mit Typ (Architektur, Dachseiten und Eröffnungskamera bleiben so, wie im Editor gesehen)
+  const stored = useMemo(() => ({ ...toStoredDesign(d), type: typeId }), [d, typeId]);
   const layout = useMemo(() => stadiumLayout(d, cap), [d, cap]);
   const fmtEuro = (v: number) => v.toLocaleString('de-DE', { style: 'currency', currency: 'EUR', maximumFractionDigits: 0 });
   const seg = (on: boolean) => `min-h-11 rounded-lg px-2 text-sm font-semibold ${on ? 'bg-gold text-ink' : 'bg-olive-800 text-cream-dim hover:text-cream'}`;
@@ -64,7 +80,7 @@ export function StadiumDesigner({ name, capacity, attendance, design, homeColors
         <div>
           <div className="relative overflow-hidden rounded-xl bg-[#15191a]" style={{ aspectRatio: '16 / 10' }} data-testid="stadium-editor-3d">
             <Suspense fallback={<div className="grid h-full place-items-center text-sm text-cream-dim">3D-Modell wird geladen …</div>}>
-              <Stadium3D design={stored} capacity={cap} fill={preview} homeColor={homeColors[0]} awayColor="#e5e7eb" view={view} className="h-full w-full" />
+              <Stadium3D design={stored} capacity={cap} fill={preview} homeColor={homeColors[0]} awayColor="#e5e7eb" view={view} clubId={clubId} className="h-full w-full" />
             </Suspense>
             <div className="pointer-events-none absolute bottom-2 left-2 rounded bg-black/50 px-2 py-1 text-xs text-cream">Ziehen: drehen · Mausrad / zwei Finger: zoomen</div>
             <div className="absolute right-2 top-2 flex gap-1">
@@ -95,6 +111,14 @@ export function StadiumDesigner({ name, capacity, attendance, design, homeColors
         </div>
         <div className="space-y-3">
           <label className="block text-sm">Stadionname<TextInput value={n} maxLength={40} onChange={(e) => setN(e.target.value)} /></label>
+          <label className="block text-sm">Stadiontyp (Architektur, Dächer, Flutlicht)
+            <select data-testid="stadium-type" value={typeId} onChange={(e) => pickType(Number(e.target.value))}
+              className="mt-1 min-h-11 w-full rounded-lg border border-olive-600 bg-olive-900 px-2 text-sm">
+              {STADIUM_TYPES.map((t) => (
+                <option key={t.id} value={t.id}>{t.id}. {t.name} ({t.band}){t.id === autoType.id && typeof design.type !== 'number' ? ' – bisher automatisch' : ''}</option>
+              ))}
+            </select>
+          </label>
           <div>
             <p className="mb-1 text-sm">Form</p>
             <div className="grid grid-cols-3 gap-1">
@@ -155,9 +179,9 @@ export function StadiumDesigner({ name, capacity, attendance, design, homeColors
           <div className="flex gap-2">
             <Button className="flex-1" busy={busy} data-testid="stadium-save" onClick={() => void (async () => {
               setBusy(true); setMsg(null);
-              try { await onSave(n, toStoredDesign(d)); setMsg('Gespeichert – gilt ab dem nächsten Spiel.'); } catch (e) { setMsg((e as Error).message); } finally { setBusy(false); }
+              try { await onSave(n, stored); setMsg('Gespeichert – gilt ab dem nächsten Spiel.'); } catch (e) { setMsg((e as Error).message); } finally { setBusy(false); }
             })()}>Design speichern</Button>
-            <Button variant="ghost" onClick={() => setD(resolveDesign({ style: DESIGN_BASE.style }))}>Standard</Button>
+            <Button variant="ghost" onClick={() => pickType(typeId)}>Standard</Button>
           </div>
           {msg && <p className="text-sm text-cream-dim" data-testid="stadium-save-msg">{msg}</p>}
           {worldId && <Link to={`/w/${worldId}/fankultur`} className="block rounded-lg border border-olive-600 px-3 py-2 text-sm font-semibold text-gold hover:bg-olive-800">Fankultur & Musik: Fahnen, Choreos, Ultras, Hymnen →</Link>}

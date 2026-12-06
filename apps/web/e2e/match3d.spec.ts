@@ -1,4 +1,4 @@
-import { expect, test, type Page } from '@playwright/test';
+import { expect, test, type Browser, type Page } from '@playwright/test';
 
 /**
  * Spielbild der Match-Seite (MatchStage) gegen den echten Match-Server: Start in der 3D-TV-Ansicht,
@@ -14,11 +14,26 @@ async function open(page: Page, fixture: string, token = 'token-home-xxxx') {
   await page.goto(`/e2e/harness.html?fixture=${encodeURIComponent(fixture)}&token=${token}&server=${encodeURIComponent(SERVER)}&stage=1`);
   await page.waitForFunction(() => !!(window as any).__fd?.state().status);
 }
+const devices: Array<{ close(): Promise<void> }> = [];
+test.afterEach(async () => { for (const b of devices.splice(0)) await b.close(); });
+/**
+ * Zweiter Manager auf eigenem „Gerät“: eigener Browserprozess mit eigenem GPU-Prozess. In einem gemeinsamen Browser teilen
+ * sich beide 3D-Ansichten den Software-Renderer (SwiftShader): beide kamen auf ≈ 1–2 fps, und während der Gast lud, stand
+ * das Bild des Gastgebers mehrere Sekunden still.
+ */
+async function secondDevice(browser: Browser) {
+  const use = test.info().project.use;
+  const b = await browser.browserType().launch(use.launchOptions);
+  const page = await (await b.newContext({ baseURL: use.baseURL, viewport: use.viewport ?? null })).newPage();
+  devices.push(b);
+  return { page };
+}
 const st = (p: Page) => p.evaluate(() => (window as any).__fd.state());
 const v3 = (p: Page) => p.evaluate(() => (window as any).__fd.view3d());
 async function kickoff(page: Page) {
   await page.waitForFunction(() => { const s = (window as any).__fd.state(); return s.status === 'waiting' && !!s.walkoutEndsAt; });
-  await page.getByTestId('skip-walkout').click();
+  // Lädt die 3D-Ansicht sehr langsam (Software-Rendering, zwei Geräte), kann der Einlauf schon von selbst zu Ende sein
+  await page.getByTestId('skip-walkout').click({ timeout: 15_000 }).catch(async (e) => { if ((await st(page)).status === 'waiting') throw e; });
 }
 async function running(page: Page) {
   await page.waitForFunction(() => (window as any).__fd.state().status === 'running', null, { timeout: 8000 });
@@ -92,7 +107,8 @@ test.describe('3D-Ansicht & Tempo', () => {
   test('zwei Manager: gleicher Spielstand im Gleichlauf, schneller nur gemeinsam, langsamer sofort, Ansicht lokal', async ({ browser }) => {
     const f = fx('mp-anthem');
     const home = await (await browser.newContext()).newPage();
-    const away = await (await browser.newContext()).newPage();
+    const dev = await secondDevice(browser);
+    const away = dev.page;
     await open(home, f, 'token-home-xxxx');
     await open(away, f, 'token-away-xxxx');
     await kickoff(home); await kickoff(away);
@@ -137,39 +153,71 @@ test.describe('3D-Ansicht & Tempo', () => {
     expect((await st(away)).tempo.value).toBe(1);
   });
 
-  test('Einlauf: 2D-Choreo, dann 3D-Schwenk (Schrägtotale → Heimtribüne → TV) bis zum Anpfiff; eigenes Stadion, wenige Zuschauer', async ({ page }) => {
+  test('Einstieg ab „Spiel starten“ in 3D: Totale, Tunnel, Übergang zur Fernsehkamera nach Wanduhr; eigenes Stadion, wenige Zuschauer', async ({ page }) => {
     await open(page, fx('walkout-custom'));
     await page.waitForFunction(() => { const s = (window as any).__fd.state(); return s.status === 'waiting' && !!s.walkoutEndsAt; });
-    const rem = () => page.evaluate(() => ((window as any).__fd.state().walkoutEndsAt ?? 0) - Date.now());
     const box = () => page.evaluate(() => { const el = document.querySelector('[data-testid="match-3d-box"]'); return el ? getComputedStyle(el).display : 'none-mounted'; });
-    const probe = () => page.evaluate(() => { const h = (window as any).__m3dMatch; return h ? { pan: h.probe.pan, cam: h.probe.cam, crowd: h.crowd } : null; });
-    // erst 2D (Choreo, Aufstellung), 3D schon vorgeladen, aber unsichtbar
-    expect(await rem()).toBeGreaterThan(6000);
-    expect(await box()).toBe('none');
-    // vor dem Umschalten: alle Shader schon übersetzt (kein Hänger beim Sichtbarwerden)
-    await page.waitForFunction(() => ((window as any).__fd.state().walkoutEndsAt ?? 0) - Date.now() < 5900, null, { timeout: 20_000 });
-    const progs0 = await page.evaluate(() => (window as any).__m3dMatch.stats.programs as number);
-    expect(progs0).toBeGreaterThan(10);
-    // die letzten 5,5 s: 3D-Schwenk
-    await page.waitForFunction(() => ((window as any).__fd.state().walkoutEndsAt ?? 0) - Date.now() < 4000, null, { timeout: 20_000 });
+    const probe = () => page.evaluate(() => { const h = (window as any).__m3dMatch, s = (window as any).__fd.state(); return h ? { intro: h.probe.intro, pan: h.probe.pan, cam: h.probe.cam, crowd: h.crowd, stadium: h.stadium, wall: (Date.now() - (s.walkoutStartedAt ?? 0)) / 1000 } : null; });
+    // 3D von Anfang an (keine 2D-Choreo mehr vorab)
     expect(await box()).not.toBe('none');
-    await page.waitForFunction(() => { const h = (window as any).__m3dMatch; return h && h.probe.pan > 0 && h.probe.pan < 1; }, null, { timeout: 10_000 });
-    const mid = (await probe())!;
+    expect(await box()).not.toBe('none-mounted');
+    await page.waitForFunction(() => { const h = (window as any).__m3dMatch; return h && h.probe.intro && h.probe.intro.phase !== 'laden'; }, null, { timeout: 30_000 });
+    const phases = new Set<string>();
+    let mid: Awaited<ReturnType<typeof probe>> = null;
+    while ((await st(page)).status === 'waiting') {
+      const p = await probe();
+      if (p?.intro) {
+        phases.add(p.intro.phase);
+        // Drehbuch nach Wanduhr (Multiplayer, später Einstieg): Einstiegszeit = Zeit seit Einlaufbeginn
+        expect(Math.abs(p.intro.t - p.wall)).toBeLessThan(1.2);
+        if (p.intro.phase === 'tunnel' || p.intro.phase === 'kickoff') mid = p;
+      }
+      await page.waitForTimeout(400);
+    }
+    expect(phases.has('kickoff')).toBe(true);
+    expect(mid).not.toBeNull();
+    // Baukasten (Tore aus Blender, Architektur) und 3D-Fans geladen; Stadiontyp stabil zum Verein
+    expect(mid!.stadium.kit.goals).toBe(true);
+    expect(mid!.stadium.kit.fans).toBeGreaterThan(3000);
+    expect(mid!.stadium.type).toBeGreaterThanOrEqual(1);
     // echte Zuschauerzahl (35 % von 30.000), Gästekurve fehlt ⇒ Gäste-Ersatzblock auf der Gegengerade
-    expect(Math.abs(mid.crowd.attendance - 10500) / 10500).toBeLessThan(0.03);
-    expect(mid.crowd.soldOut).toBe(false);
-    expect(mid.crowd.away).toMatchObject({ side: 'back', fallback: true });
-    // Choreo zur richtigen Zeit im richtigen Block: im Schwenk steht die Blockfahne (2. Szene) in der Heimkurve
-    expect(mid.crowd.choreo.map((c: { el: string; section: string }) => `${c.el}@${c.section.split('#')[0]}`)).toContain('db@home');
-    // Anpfiff: Schwenk vorbei, Fernsehkamera auf der Haupttribüne
+    expect(Math.abs(mid!.crowd.attendance - 10500) / 10500).toBeLessThan(0.03);
+    expect(mid!.crowd.soldOut).toBe(false);
+    expect(mid!.crowd.away).toMatchObject({ side: 'back', fallback: true });
+    // Anpfiff: Einstieg vorbei, Fernsehkamera auf der Haupttribüne
     await running(page);
     await page.waitForTimeout(800);
     const after = (await probe())!;
+    expect(after.intro).toBeNull();
     expect(after.pan).toBe(-1);
-    expect(await page.evaluate(() => (window as any).__m3dMatch.stats.programs)).toBe(progs0);
     expect(after.cam[1]).toBeGreaterThan(90); // Platz-y der Kamera ≈ 68 + 30
     expect(after.cam[2]).toBeGreaterThan(15);
     expect(await box()).not.toBe('none');
+  });
+
+  test('Einstieg im Multiplayer: beide Manager sehen denselben Abschnitt, später Einstieg mitten im Einlauf', async ({ browser }) => {
+    const f = fx('choreo-mp');
+    const home = await (await browser.newContext()).newPage();
+    await open(home, f, 'token-home-xxxx');
+    await home.waitForFunction(() => { const s = (window as any).__fd.state(); return s.status === 'waiting' && !!s.walkoutEndsAt; });
+    await home.waitForFunction(() => { const h = (window as any).__m3dMatch; return h?.probe.intro && h.probe.intro.phase !== 'laden'; }, null, { timeout: 60_000 });
+    await home.waitForTimeout(3000);
+    // Gast steigt später ein (eigenes Gerät)
+    const dev = await secondDevice(browser);
+    const away = dev.page;
+    await open(away, f, 'token-away-xxxx');
+    await away.waitForFunction(() => { const h = (window as any).__m3dMatch; return h?.probe.intro && h.probe.intro.phase !== 'laden'; }, null, { timeout: 60_000 });
+    const at = (p: Page) => p.evaluate(() => { const h = (window as any).__m3dMatch; return { ...h.probe.intro, now: Date.now(), started: (window as any).__fd.state().walkoutStartedAt as number }; });
+    const [a, b] = await Promise.all([at(home), at(away)]);
+    expect(b.total).toBe(a.total);
+    // gleiche Wanduhr ⇒ gleicher Einlaufbeginn (jeder Client schätzt ihn aus der Restzeit des Servers; eine verspätet
+    // verarbeitete Nachricht verschiebt ihn nicht)
+    expect(Math.abs(a.started - b.started)).toBeLessThan(500);
+    // gezeigtes Bild: gleiche Einstiegszeit bis auf den Bildabstand (Software-Rendering unter Last: 1–2 fps)
+    expect(Math.abs((a.t - a.now / 1000) - (b.t - b.now / 1000))).toBeLessThan(1.5);
+    expect(b.t).toBeGreaterThan(2.5);
+    // Der Einlauf (17,5 s) ist fast vorbei: kein Überspringen mehr, beide pfeifen zur selben Zeit an
+    await Promise.all([home, away].map((p) => p.waitForFunction(() => (window as any).__fd.state().status === 'running', null, { timeout: 30_000 })));
   });
 
   test('Einlauf überspringen: kein Schwenk, sofort Fernsehkamera', async ({ page }) => {

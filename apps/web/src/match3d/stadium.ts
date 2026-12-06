@@ -8,6 +8,10 @@ import type { StadiumDesign } from '../lib/matchClient';
 import { buildCrowd, type Crowd, type CrowdFans } from './crowd';
 import { CROWD_TILE_M, CROWD_TILE_ROWS } from './crowdPlan';
 import { resolveDesign, stadiumLayout, type ResolvedDesign, type StadiumLayout, type StandSection } from './stadiumLayout';
+import { stadiumTypeFor, typedDesign, type StadiumType } from './stadiumTypes';
+import { pitchProfile, type PitchProfile } from './pitchProfile';
+import { buildArchitecture, buildKitGoal, netTexture as kitNetTexture, type Architecture, type Kit, type KitGoal } from './stadiumKit';
+import type { FanMeshes } from './fans3d';
 
 export const PL = 105;
 export const PW = 68;
@@ -19,6 +23,8 @@ export interface StadiumOptions {
   awayColor: string;
   /** Vereinsdesign (Form, Seiten, Rasen, Linien, Netz, Farben) und Kapazität (bestimmt die Größe) */
   design?: StadiumDesign | null;
+  /** Heimverein: Stadiontyp und Rasenprofil (stabil je Verein, ohne Datenänderung) */
+  clubId?: string | null;
   capacity?: number | null;
   /** 0–1: Füllgrad der Ränge */
   fill?: number;
@@ -35,16 +41,19 @@ export function toWorld(x: number, y: number, h = 0, out = new THREE.Vector3()):
 
 const MOW_CODE = { cross: 0, length: 1, check: 2 } as const;
 
-function grassMaterial(weather: string | null | undefined, d: ResolvedDesign): THREE.MeshStandardMaterial {
+function grassMaterial(weather: string | null | undefined, pp: PitchProfile): THREE.MeshStandardMaterial {
   const dark = weather === 'rain' || weather === 'heavy_rain' ? 0.82 : 1;
   // matt (kein Glanz unter flachem TV-Blickwinkel, der den Rasen ausbleicht)
   const mat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 1, metalness: 0 });
-  const g1 = new THREE.Color(d.grass), g2 = g1.clone().multiplyScalar(0.84);
+  const g1 = new THREE.Color(pp.grass), g2 = g1.clone().multiplyScalar(1 - pp.contrast);
+  // Streifen auf ganze Bahnen je Länge bzw. Breite gerundet (enden an den Linien)
+  const sx = PL / Math.max(1, Math.round(PL / pp.stripe)), sz = PW / Math.max(1, Math.round(PW / pp.stripe));
   mat.onBeforeCompile = (sh) => {
     sh.uniforms.uDark = { value: dark };
     sh.uniforms.uG1 = { value: g1 };
     sh.uniforms.uG2 = { value: g2 };
-    sh.uniforms.uMow = { value: MOW_CODE[d.mow] };
+    sh.uniforms.uMow = { value: MOW_CODE[pp.mow] };
+    sh.uniforms.uStripe = { value: new THREE.Vector2(sx, sz) };
     sh.vertexShader = sh.vertexShader.replace('#include <common>', '#include <common>\nvarying vec3 vWp;')
       .replace('#include <worldpos_vertex>', '#include <worldpos_vertex>\nvWp = (modelMatrix * vec4(transformed, 1.0)).xyz;');
     sh.fragmentShader = sh.fragmentShader.replace('#include <common>', `#include <common>
@@ -53,14 +62,15 @@ uniform float uDark;
 uniform vec3 uG1;
 uniform vec3 uG2;
 uniform float uMow;
+uniform vec2 uStripe;
 float fdH(vec2 p){ return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
 float fdN(vec2 p){ vec2 i = floor(p), f = fract(p); f = f*f*(3.0-2.0*f);
   return mix(mix(fdH(i), fdH(i+vec2(1,0)), f.x), mix(fdH(i+vec2(0,1)), fdH(i+vec2(1,1)), f.x), f.y); }`)
       .replace('#include <color_fragment>', `#include <color_fragment>
 {
-  // Mähmuster: quer zur Spielrichtung (5,25 m), längs (12 Bahnen) oder Schachbrett; feines Rauschen, Abrieb im Torraum.
+  // Mähmuster je Heimverein: quer, längs oder Schachbrett mit eigener Bahnbreite; feines Rauschen, Abrieb im Torraum.
   // Kanten geglättet (Breite = Pixelgröße), feines Rauschen mit der Entfernung ausgeblendet: kein Flimmern in Bewegung
-  float fx = (vWp.x + 52.5) / 5.25, fz = (vWp.z + 34.0) / 5.6667;
+  float fx = (vWp.x + 52.5) / uStripe.x, fz = (vWp.z + 34.0) / uStripe.y;
   float tx = abs(fract(fx * 0.5) * 2.0 - 1.0), tz = abs(fract(fz * 0.5) * 2.0 - 1.0);
   float wx = max(fwidth(fx), 1e-4), wz = max(fwidth(fz), 1e-4);
   float sx = smoothstep(0.5 - wx, 0.5 + wx, tx), sz = smoothstep(0.5 - wz, 0.5 + wz, tz);
@@ -75,7 +85,7 @@ float fdN(vec2 p){ vec2 i = floor(p), f = fract(p); f = f*f*(3.0-2.0*f);
   diffuseColor.rgb = g * uDark;
 }`);
   };
-  mat.customProgramCacheKey = () => 'fd-grass-v3';
+  mat.customProgramCacheKey = () => 'fd-grass-v4';
   return mat;
 }
 
@@ -262,6 +272,19 @@ export interface Stadium {
   layout: StadiumLayout;
   /** Zuschauer (Stimmung, Choreo, Prüfwerte) */
   crowd: Crowd;
+  /** Stadiontyp (Architektur, Eröffnungskamera) und Rasenprofil des Heimvereins */
+  type: StadiumType;
+  pitch: PitchProfile;
+  /** Spielertunnel (Platzkoordinaten der Mündung), sobald der Baukasten geladen ist */
+  tunnel: [number, number] | null;
+  /** Baukasten (Tore, Architektur) und 3D-Fans einsetzen, sobald geladen */
+  upgrade(kit: Kit | null, fans: FanMeshes | null): void;
+  /** Prüfstand: Baukasten-Teile, Tore aus Blender, 3D-Fans */
+  kitInfo: { counts: Record<string, number>; goals: boolean; fans: number } | null;
+  /** Ball im Netz: Netzbewegung (Platzkoordinaten), Zeit in s */
+  netHit(p: [number, number, number], strength: number, t: number): void;
+  /** je Bild (Netzbewegung) */
+  update(t: number): void;
   /**
    * Haupttribüne (Kameraseite) ausblenden, solange die Kamera hinter ihrer Front und unter ihrem Dach steht
    * (Fernsehkamera auf der Tribüne) – sie liegt dann ohnehin außerhalb des Bildes und darf nichts verdecken.
@@ -367,13 +390,16 @@ function roofGeometry(s: StandSection): { roof: THREE.BufferGeometry; fascia: TH
 export function buildStadium(scene: THREE.Scene, o: StadiumOptions): Stadium {
   const group = new THREE.Group();
   group.name = 'stadium';
-  const d = resolveDesign(o.design);
+  // Stadiontyp des Heimvereins: ergänzt, was das Vereinsdesign offen lässt (Form, Höhen, Farben, Dach)
+  const type = stadiumTypeFor(o.clubId ?? null, o.capacity ?? 25000, o.design);
+  const d = resolveDesign(typedDesign(o.design, type));
+  const pitch = pitchProfile(o.clubId ?? null, o.design);
   const layout = stadiumLayout(d, o.capacity ?? 25000);
   const textures: THREE.Texture[] = [];
   const tex = <T extends THREE.Texture>(t: T) => { textures.push(t); return t; };
 
   // Rasen mit Auslauf
-  const ground = new THREE.Mesh(new THREE.PlaneGeometry(PL + 16, PW + 14, 1, 1), grassMaterial(o.weather, d));
+  const ground = new THREE.Mesh(new THREE.PlaneGeometry(PL + 16, PW + 14, 1, 1), grassMaterial(o.weather, pitch));
   ground.rotation.x = -Math.PI / 2;
   ground.receiveShadow = true;
   group.add(ground);
@@ -393,7 +419,8 @@ export function buildStadium(scene: THREE.Scene, o: StadiumOptions): Stadium {
   }
   // Tore (Netz einfarbig oder zweifarbig gestreift)
   const net = tex(netTexture(d.net, d.net2));
-  group.add(buildGoal(0, net), buildGoal(1, net));
+  const procGoals = [buildGoal(0, net), buildGoal(1, net)];
+  group.add(...procGoals);
 
   // Werbebanden (4 m hinter den Seitenlinien, 6 m hinter den Torlinien; Lücke hinter den Toren)
   const adTex = tex(adTexture(d.accent, o.homeColor));
@@ -409,7 +436,10 @@ export function buildStadium(scene: THREE.Scene, o: StadiumOptions): Stadium {
     m.position.set(x, 0.45, z); m.rotation.y = ry; m.castShadow = true; group.add(m);
   };
   addBoard(PL + 6, 0, -(PW / 2 + 4), 0);
-  addBoard(PL + 6, 0, PW / 2 + 4, Math.PI);
+  // Haupttribüne: Lücke für den Spielertunnel in der Mitte
+  const half = (PL + 6) / 2 - 2.6;
+  addBoard(half, -(half / 2 + 2.6), PW / 2 + 4, Math.PI);
+  addBoard(half, half / 2 + 2.6, PW / 2 + 4, Math.PI);
   for (const s of [-1, 1]) { addBoard(PW / 2 - 6, s * (PL / 2 + 6), -(PW / 4 + 3), s * Math.PI / 2); addBoard(PW / 2 - 6, s * (PL / 2 + 6), PW / 4 + 3, s * Math.PI / 2); }
 
   // Tribünen nach Design und Kapazität (Form, Seiten, Höhe, Ränge)
@@ -423,6 +453,14 @@ export function buildStadium(scene: THREE.Scene, o: StadiumOptions): Stadium {
   group.add(crowd.group);
   const mainParts: THREE.Object3D[] = [];
   let mainTop = 0;
+  // Dach nur auf den Seiten des Typs (gespeichertes Vereinsdesign mit Dach-Schalter: alle Seiten wie bisher)
+  const roofed = (s: StandSection) => {
+    // Dach ausdrücklich aus ⇒ keins; alte Designs ohne Typ mit Dach ⇒ alle Seiten; sonst Dachseiten des Typs
+    if (o.design?.roof === false) return false;
+    if (o.design?.roof === true && typeof o.design.type !== 'number') return true;
+    const sides = s.side.startsWith('corner:') ? s.side.slice(7).split('-') : [s.side];
+    return sides.some((k) => (type.roofSides as string[]).includes(k));
+  };
   for (const s of layout.sections) {
     const isMain = s.side === 'main' || s.side.startsWith('corner:main');
     const mesh = new THREE.Mesh(sectionGeometry(s), [concrete, crowd.seatMaterial(s)]);
@@ -430,7 +468,7 @@ export function buildStadium(scene: THREE.Scene, o: StadiumOptions): Stadium {
     mesh.receiveShadow = true;
     group.add(mesh);
     if (isMain) { mainParts.push(mesh); mainTop = Math.max(mainTop, s.base + s.rows * s.rise + s.backExtra); }
-    if (s.top && s.roofH !== null) {
+    if (s.top && s.roofH !== null && roofed(s)) {
       const r = roofGeometry(s);
       const rm = new THREE.Mesh(r.roof, roofMat), rf = new THREE.Mesh(r.fascia, fasciaMat);
       group.add(rm, rf);
@@ -465,8 +503,37 @@ export function buildStadium(scene: THREE.Scene, o: StadiumOptions): Stadium {
   // leichte Luftperspektive: entfernte Tribünen minimal dunstig (Tiefe), Spielfeld unverändert
   scene.fog = o.weather === 'fog' ? new THREE.Fog(0x8c949a, 40, 160) : new THREE.Fog((scene.background as THREE.Color).getHex(), 150, 520);
 
+  let goals: KitGoal[] | null = null;
+  let arch: Architecture | null = null;
+  const kitInfo: Stadium['kitInfo'] = { counts: {}, goals: false, fans: 0 };
+  const isMainSec = (s: StandSection) => s.side === 'main' || s.side.startsWith('corner:main');
   return {
-    group, sun, design: d, layout, crowd,
+    group, sun, design: d, layout, crowd, type, pitch,
+    get tunnel() { return arch?.tunnel ?? null; },
+    kitInfo,
+    upgrade(kit, fans) {
+      if (kit && !goals) {
+        // Tore aus Blender (runde Pfosten, Netzbügel, weißes Netz mit Detailstufen und Netzbewegung)
+        for (const g of procGoals) group.remove(g);
+        const nt = tex(kitNetTexture(d.net, d.net2));
+        goals = [buildKitGoal(kit, 0, nt), buildKitGoal(kit, 1, nt)];
+        for (const g of goals) group.add(g.group);
+        arch = buildArchitecture(kit, { layout, type, roofed, cladding: type.cladding, accent: d.accent });
+        group.add(arch.group);
+        mainParts.push(...arch.main);
+        kitInfo.counts = arch.counts; kitInfo.goals = true;
+      }
+      if (fans && !crowd.fans) {
+        const f = crowd.attachFans(fans, arch?.gaps ?? []);
+        for (const s of layout.sections) if (isMainSec(s)) mainParts.push(...f.objectsOf(s.id));
+        kitInfo.fans = f.count;
+      }
+    },
+    netHit(p, strength, t) {
+      if (!goals) return;
+      goals[p[0] > PL / 2 ? 1 : 0]!.hit(p, strength, t);
+    },
+    update(t) { if (goals) for (const g of goals) g.update(t); },
     cull(cam) {
       const p = cam?.position;
       const hide = !!p && p.z > mainFrontZ && p.y < mainTop + 8 && Math.abs(p.x) < PL / 2 + 25;

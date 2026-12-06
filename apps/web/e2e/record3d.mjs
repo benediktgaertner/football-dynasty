@@ -4,11 +4,12 @@
  * gerendert – flüssiges Video und exakte Messwerte unabhängig von der Bildrate des Rechners.
  *
  *   node e2e/record3d.mjs --seed m3d-1 --start 120 --dur 14000 --fps 30 --out /tmp/goal [--tempo 2] [--tempoAt 5000:1]
- *        [--cam tv] [--w 1280] [--h 720] [--every 1] [--video goal.mp4] [--gait]
+ *        [--cam tv] [--w 1280] [--h 720] [--every 1] [--video goal.mp4] [--gait] [--nofootlock] [--intro 60000]
  *
  * Ausgabe: <out>/f_00000.png …, <out>/trace.json (je Bild: Uhr, gezeigter Tick, neuester Tick, Ball, Modus, Kamera,
  * Abblendung), optional ein MP4 (ffmpeg). Mit --gait zusätzlich gait.json (Sprintwechsel, Schrittfrequenz/-länge,
- * Rutschen des Standfußes je Tempo-Klasse).
+ * Rutschen des Standfußes je Tempo-Klasse). Mit --intro <ms> beginnt die Aufnahme mit dem Einstieg wie nach
+ * „Spiel starten“ (Totale, Choreo, Einlauf, Aufstellung, Übergang; Anpfiff nach <ms>).
  */
 import { chromium } from 'playwright';
 import { execFileSync } from 'node:child_process';
@@ -34,7 +35,11 @@ for (let i = 0; i < 600; i++) {
   if (ok) break;
   await p.waitForTimeout(50);
 }
-await p.evaluate(() => { const m = window.__m3d; m.rec.step(1500); m.lm.source.paused = false; m.lm.pump(); });
+const introMs = Number(arg('intro', '0'));
+if (introMs > 0) await p.evaluate((ms) => { const m = window.__m3d; m.rec.step(1500); m.startIntro(ms); }, introMs);
+else await p.evaluate(() => { const m = window.__m3d; m.rec.step(1500); m.lm.source.paused = false; m.lm.pump(); });
+// --nofootlock: Standfuß-Fixierung aus (Vergleich vorher/nachher)
+if (process.argv.includes('--nofootlock')) await p.evaluate(() => { window.__m3d.handle.current.debug.director.footLock = false; });
 const gait = process.argv.includes('--gait');
 if (gait) await p.evaluate(() => { window.__m3d.handle.current.debug.director.probe = { frames: 0, sprintEntries: 0, playerSec: 0, shortSprints: 0, slip: [[0, 0], [0, 0], [0, 0]], cadence: [[0, 0, 0], [0, 0, 0], [0, 0, 0]] }; });
 const trace = [];
@@ -46,7 +51,7 @@ for (let i = 0; i < frames; i++) {
   for (const [at, v] of tempoAt) if (Math.abs(at - t) < 500 / fps) await p.evaluate((v) => { window.__m3d.lm.source.tempo = v; }, v);
   await p.evaluate((ms) => window.__m3d.rec.step(ms), 1000 / fps);
   await raf();
-  const s = await p.evaluate(() => { const m = window.__m3d, h = m.handle.current, pr = h.probe; return { tick: +h.tick.toFixed(2), latest: pr.latest, ball: pr.ball.map((x) => +x.toFixed(2)), mode: pr.mode, cam: pr.cam.map((x) => +x.toFixed(1)), fade: +pr.fade.toFixed(2), step: +(pr.step ?? 0).toFixed(2), who: pr.stepId ?? null, cut: pr.cut ?? null, cuts: h.stats.cuts, ballCuts: h.stats.ballCuts, pr: h.stats.pixelRatio ?? null, buf: h.stats.buffer ?? null, status: m.lm.status, ev: m.lm.events.length }; });
+  const s = await p.evaluate(() => { const m = window.__m3d, h = m.handle.current, pr = h.probe; return { tick: +h.tick.toFixed(2), latest: pr.latest, ball: pr.ball.map((x) => +x.toFixed(2)), mode: pr.mode, cam: pr.cam.map((x) => +x.toFixed(1)), fade: +pr.fade.toFixed(2), step: +(pr.step ?? 0).toFixed(2), who: pr.stepId ?? null, cut: pr.cut ?? null, cuts: h.stats.cuts, ballCuts: h.stats.ballCuts, intro: pr.intro ? pr.intro.phase : null, it: pr.intro ? +pr.intro.t.toFixed(2) : null, net: pr.net ?? null, pr: h.stats.pixelRatio ?? null, buf: h.stats.buffer ?? null, status: m.lm.status, ev: m.lm.events.length }; });
   trace.push({ t: +t.toFixed(1), ...s });
   if (i % every === 0) await p.screenshot({ path: `${out}/f_${String(n++).padStart(5, '0')}.png` });
   if (i > 0 && i % 500 === 0) console.log('Bild', i, 'von', frames);
