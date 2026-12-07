@@ -425,7 +425,7 @@ Seitenfehler.
 - **Kontakt entscheidet:** Wer zuerst in Reichweite ist, hat den Ball. Kommt ein Gegner höchstens 1,2 m später an,
   entscheidet ein Zweikampf nach Spielerwerten. Wer einen Zweikampf verloren hat, darf den Ball nicht im selben Moment
   zurückholen.
-- **Prüfung freie Bälle** (10 Partien `loose-0…9`): 11.362 Ticks mit freiem Ball, kein Tick ohne Zuständigen. Vorher
+- **Prüfung freie Bälle** (10 Partien `loose-0…9`): 11.621 Ticks mit freiem Ball, kein Tick ohne Zuständigen. Vorher
   fiel die Zuständigkeit bei Einwürfen im Scheitel (Ball über Kopfhöhe) bis zu 0,5 s weg.
 - **Balance:** siehe `docs/BALANCING.md`, Update Dezember 2026 (5).
 
@@ -438,9 +438,9 @@ Seitenfehler.
   Mitspieler bieten sich an (kurz, Tiefe, breit).
 - **Einwurf:** Markierung am Ausführungsort. Wurf mit beiden Händen über den Kopf, die Flugbahn beginnt an den Händen.
   Drei Mitspieler bieten sich an (kurz entgegen, Linie entlang in die Tiefe, innen). Kein Zweikampf gegen den Werfer.
-- **Prüfung** (10 Partien `rs-0…9`, Engine): 51 Anstöße, 71 Abstöße, 30 Einwürfe. Der Ausführende bewegt sich mit dem
-  Ball 0 m bis zum Abspiel. Anstöße alle per Fuß, kein Spieler in der gegnerischen Hälfte; Abstöße 37 lang, 20 kurz,
-  14 in die Tiefe; Einwürfe alle aus den Händen. Spieldauer bei 1×: Presenter-Test 300–360 s (327 s Spielzeit plus
+- **Prüfung** (10 Partien `rs-0…9`, Engine): 41 Anstöße, 71 Abstöße, 20 Einwürfe. Der Ausführende bewegt sich mit dem
+  Ball 0 m bis zum Abspiel. Anstöße alle per Fuß, kein Spieler in der gegnerischen Hälfte; Abstöße 34 lang, 26 kurz,
+  11 in die Tiefe; Einwürfe alle aus den Händen. Spieldauer bei 1×: Presenter-Test 300–360 s (327 s Spielzeit plus
   Halbzeit und Wiederanstöße).
 
 ### Schiedsrichter

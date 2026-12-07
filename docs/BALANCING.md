@@ -245,3 +245,62 @@ Tests:
   Eröffnungen. Über 120 Partien liegt der Wert vor dem Paket bei 0,55 und jetzt bei 0,54. Die 36 Partien des Tests
   schwanken um ±0,05.
 - Torjubel (`apps/match-server/src/presenter.test.ts`) nimmt die erste Partie mit Tor (p1 bis p6), statt fest p1.
+
+## Update Dezember 2026 (5): Freie Bälle, Pass in den Lauf, Raumdeckung – Ausgleich der Balance
+
+Neue Spiellogik in `packages/engine/src/engine.ts` (Details zur Darstellung in `docs/MATCH_3D.md`):
+- **Pass in den Lauf:** normales Passtempo, Treffpunkt ist der erste Punkt auf dem auslaufenden Ballweg, den der Läufer
+  rechtzeitig erreicht (vorher kam der Läufer bei 59 % der gelungenen Steilpässe an, jetzt bei 94 %).
+- **Freier Ball:** je Mannschaft ein Zuständiger (frühester erreichbarer Punkt, Hysterese) und ein zweiter Mann.
+  Verteidiger schließen Passwege und rücken auf langsame Bälle. Prüfung über 10 Partien (`loose-0…9`): 11.621 Ticks
+  mit freiem Ball, kein Tick ohne Zuständigen (vor der Korrektur für Einwürfe im Scheitel: 12 Ticks, höchstens 0,5 s).
+- **Neustarts ausgespielt:** Anstoß, Abstoß und Einwurf sind echte Pässe mit Anbieten der Mitspieler.
+
+Diese Bewegung bringt Verteidiger deutlich öfter in Ballnähe. Ohne Ausgleich wichen die Kennzahlen ab:
+
+| Kennzahl | vor dem Paket | ohne Ausgleich |
+|---|---|---|
+| Gegner < 3,5 m am Ballführer (Ticks je Spiel) | 211 | 318 |
+| Fouls je Spiel (72:72) | ≈ 7,7 | ≈ 11,3 (+47 %) |
+| xG je Schuss (72:72) | 0,18 | 0,16 |
+| 76:66: Tore / Tordifferenz / Sieg | 3,94 / 2,92 / 94,8 % | 3,53 / 2,63 / 91,0 % |
+
+Mit `DUEL_TRY` und `SHOT_DENSITY` allein stimmte 72:72 wieder, 76:66 aber nicht. Ursache (150 Partien 76:66,
+Ballgewinne je Spiel): Das schwächere Team gewann 12,3 statt 8,5 Bälle, das stärkere 16,3 statt 13,9. Der Zuwachs kam
+vor allem aus Quellen ohne Spielerwerte: Wettlauf zum liegenden Ball (wer zuerst in Reichweite ist, 2,3 je Spiel für
+das schwächere Team) und „Stellen“ im letzten Drittel (10 % je Gegner und Tick, 1,9 → 2,6).
+Die neue Raumdeckung trifft die Mannschaft mit mehr Angriffen öfter.
+
+Ausgleich (alle Stellschrauben mit Kommentar im Code):
+- `DUEL_TRY = 0,35 × 0,66`: Zweikampfversuche je Tick in Gegnernähe; hält Zweikämpfe, Fouls und Karten je Spiel.
+- `SHOT_DENSITY = 2,45 × 1,16`: Torgefahr je Abschluss; hält das Torniveau trotz engerer Abwehr.
+- **Freier Ball umkämpft** (`winLoose`): Kommt ein Gegner höchstens 1,2 m später an den Ball (rollend oder liegend),
+  entscheidet ein Zweikampf aus Physis, Tempo, Spielintelligenz und Ballbehandlung bzw. Abwehr (Erster: 62 % Vorteil).
+- **Stellen im letzten Drittel:** 10 % je Gegner bei gleichen Werten, mit Abwehr/Physis gegen Ballführung/Physis
+  skaliert (Faktor 0,5–2).
+- Gemessen und verworfen: Zweikampfversuche nach Gewinnchance des Verteidigers (× 0,5 + Gewinnchance). Bei 76:66
+  senkte das die Fouls des schwächeren Teams deutlich (6,8 statt 8,2 je Spiel, Gelb 2,25 statt 2,90), ohne zum
+  Ausgleich beizutragen.
+- Leistung: `fitnessPerformanceMultiplier` wird je Spieler zwischengespeichert (vorher 52 % der Rechenzeit).
+
+Kontrolle (`stat-<ovr>-<ovr>-<i>`, i = 0…959, `homeAdvantage` 0,01):
+
+| Kennzahl | vor dem Paket | jetzt |
+|---|---|---|
+| Tore / xG je Spiel (72:72) | 2,92 / 2,91 | 2,86 / 2,90 |
+| Schüsse / aufs Tor je Spiel (72:72) | 15,9 / 6,73 | 16,1 / 6,76 |
+| Heimsieg / Remis / Auswärtssieg (72:72) | 48,1 / 27,3 / 24,6 % | 45,7 / 28,6 / 25,6 % |
+| Tordifferenz (72:72, ± Standardfehler) | 0,46 ± 0,05 | 0,42 ± 0,05 |
+| Fouls / Gelb je Spiel (72:72) | 7,8 / 2,57 | 8,0 / 2,61 |
+| Pässe je Spiel / Quote (72:72) | 234 / 89,3 % | 329 / 90,3 % |
+| Stark (76) gegen schwach (66): Tore / xG | 3,95 / 3,10 | 3,81 / 3,07 |
+| 76:66: Sieg / Remis / Niederlage | 94,9 / 4,2 / 0,9 % | 93,5 / 5,0 / 1,5 % |
+| 76:66: Tordifferenz | 2,90 ± 0,05 | 2,93 ± 0,05 |
+| 76:66: Fouls / Gelb je Spiel | 8,2 / 2,90 | 7,7 / 2,66 |
+
+Alle Abweichungen liegen im Bereich von etwa einem Standardfehler (Heimsiege 72:72 ± 1,6 Punkte). Mehr Pässe gibt es,
+weil Anstoß, Abstoß und Einwurf jetzt als Pass zählen und der Ball öfter kurz zirkuliert; Schüsse und Torgefahr
+bleiben gleich.
+
+Tests: `npx vitest run --root packages/engine` (39 bestanden; 1. Liga gegen Zweitligameister 159/29/12),
+`apps/match-server` (26 bestanden, Spieldauer 300–360 s).
