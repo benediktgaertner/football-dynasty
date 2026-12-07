@@ -180,11 +180,13 @@ export class BallModel {
       return true;
     }
     if (lf.result === 'wide' || lf.result === 'post') {
-      // weiter ins Aus (Pfosten: zurück ins Feld, dann Neustart)
+      // weiter ins Aus (Pfosten: zurück ins Feld, dann Neustart); daneben: höchstens bis zur Bande hinter dem Tor
+      // (≈ 5 m), danach wird der Ball zum Abstoß in den Torraum gebracht
+      if (lf.result === 'wide' && age > 0.8) return false;
       const sp = (len / Math.max(1, lf.t1 - lf.t0)) / TICK_S;
       const rv = lf.result === 'post' ? -0.35 : 0.8;
       const d = sp * rv * age * (1 - Math.min(0.9, age / 2.6));
-      out[0] = E[0] + ux * d; out[1] = E[1] + uy * d;
+      out[0] = Math.max(-5, Math.min(PL + 5, E[0] + ux * d)); out[1] = Math.max(-5, Math.min(PW + 5, E[1] + uy * d));
       out[2] = Math.max(BALL_R, E[2] + (lf.result === 'post' ? 1.5 : 0.5) * age - 4.9 * age * age);
       return true;
     }
@@ -233,8 +235,20 @@ export class BallModel {
       st.mode = 'flight'; st.flight = f;
     } else if (cc && cc.visible) {
       st.flight = null;
+      const spot = this.dir.restartBall(T);
       if (cc.holding) { this.dir.heldBall(cc, p); st.mode = 'hands'; }
-      else {
+      // Einwurf: Ball in beiden Händen (folgt der Wurfbewegung bis zum Abwurf)
+      else if (cc.throwHold && this.dir.handsBall(cc, p)) st.mode = 'hands';
+      // Abstoß: Ball liegt am Abstoßpunkt, der Torwart läuft an; zum Schuss in den Kontaktpunkt
+      else if (spot) {
+        p[0] = spot[0]; p[1] = spot[1]; p[2] = BALL_R;
+        st.mode = 'feet';
+        const k = this.dir.pendingKick(cc.id, T);
+        if (k) {
+          const w = ease((T - k.startTick) / Math.max(1, k.contactTick - k.startTick));
+          p[0] += (k.contact[0] - p[0]) * w; p[1] += (k.contact[1] - p[1]) * w;
+        }
+      } else {
         this.dir.dribbleBall(cc, p);
         st.mode = 'feet';
         // Ausholbewegung: Ball läuft in den Kontaktpunkt des geplanten Abspiels
@@ -251,6 +265,15 @@ export class BallModel {
       // der Spieler macht den Schritt zum Ball, siehe Director.reachTo)
       const fr = this.tl.frameAt(T);
       if (fr && !fr.s.carrier && this.tl.carrierAt(T + 2)) { p[0] = fr.s.ball[0]; p[1] = fr.s.ball[1]; p[2] = fr.s.ball[2] ?? 0; }
+      // Neustart: Ball wird an den Ausführungsort gelegt (Serverbild springt) – nicht dorthin rollen (z. B. durchs Tornetz),
+      // sondern übernehmen; der Bogen dafür kommt aus der Sprung-Glättung unten
+      else if (fr?.s.restart) {
+        const nb = this.tl.frameAt(T + 2);
+        if (nb && nb !== fr && Math.hypot(nb.s.ball[0] - fr.s.ball[0], nb.s.ball[1] - fr.s.ball[1]) > 4) {
+          const src = T - fr.s.tick > 0.05 ? nb : fr;
+          p[0] = src.s.ball[0]; p[1] = src.s.ball[1]; p[2] = src.s.ball[2] ?? 0;
+        }
+      }
       p[2] = Math.max(BALL_R, p[2]);
       st.mode = 'loose';
       // freier Ball, den gleich jemand spielt (zweiter Ball, Abpraller): Ball läuft in dessen Kontaktpunkt
@@ -277,7 +300,9 @@ export class BallModel {
     if (this.cut) this.reloc = null;
     else if (!this.reloc && jump > jumpLim) {
       this.jumped = true; this.carry = [0, 0, 0];
-      if (dT > 0 && jump < 90) this.reloc = { from: [this.lastP[0], this.lastP[1], this.lastP[2]], t: 0, dur: Math.max(0.35, Math.min(1.1, jump / 18)), h: Math.min(4, 0.6 + jump * 0.08) };
+      // Ball hinter der Torlinie: Bogen über die Latte, nicht durchs Netz
+      const behind = this.lastP[0] < 0 || this.lastP[0] > PL;
+      if (dT > 0 && jump < 90) this.reloc = { from: [this.lastP[0], this.lastP[1], this.lastP[2]], t: 0, dur: Math.max(behind ? 0.8 : 0.35, Math.min(1.1, jump / 18)), h: Math.max(behind ? 3.6 : 0, Math.min(4, 0.6 + jump * 0.08)) };
     }
     if (this.cut && jump > jumpLim) { this.jumped = true; this.carry = [0, 0, 0]; }
     const r = this.reloc;

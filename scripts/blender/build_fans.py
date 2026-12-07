@@ -5,8 +5,8 @@ Ausgabe:  apps/web/public/models/fans.glb  (+ assets/blender/fans.blend, Vorscha
 
 Vier Detailstufen mit gleicher Bedeutung der Ecken:
   Fan_LOD0  nah (Einlauf, Seitenfahrt):  Kopf, Haare, Hals, Rumpf, Ober-/Unterarme, Hände, Ober-/Unterschenkel, Schuhe
-  Fan_LOD1  mittel (Fernsehkamera):      dieselben Teile stark vereinfacht (≈ 100 Dreiecke)
-  Fan_LOD2  weit (Gegenseite):           Block-Hose, Rumpf, Kopf, Arme, Requisiten (≈ 52 Dreiecke)
+  Fan_LOD1  mittel (Fernsehkamera):      dieselben Teile vereinfacht, Haarkappe, Ober-/Unterarm (≈ 230 Dreiecke)
+  Fan_LOD2  weit (Gegenseite):           Block-Hose, Rumpf (sechseckig), Kopf, Arme, Requisiten (≈ 80 Dreiecke)
   Fan_LOD3  sehr weit (Totale):          Unterkörper-Block, Rumpf, Kopf, Requisiten (≈ 26 Dreiecke)
 Grundform = sitzend; Formschlüssel „Stand“ (glTF-Morph-Target) = stehend. Die Web-Ansicht zeichnet alle Fans als
 Instanzen und mischt Sitzen/Stehen je Fan im Vertex-Shader (Aufstehen bei Toren, Ultras stehen immer).
@@ -98,38 +98,39 @@ def build(pose, lod):
         return build_far(b, pose, sz, hip, sit)
     if lod == 3:
         return build_tiny(b, pose, sz, hip, sit)
-    # Beine: Oberschenkel (sitzend nach vorn), Unterschenkel, Schuhe
+    # Beine: Oberschenkel (sitzend nach vorn), Unterschenkel, Schuhe (mittlere Stufe: Füße verdeckt die Reihe davor)
     for x in (-0.1, 0.1):
         knee = (x, -0.44, hip + 0.03) if sit else (x, -0.04, 0.5)
         foot = (x, -0.47, 0.08) if sit else (x, -0.02, 0.08)
-        b.add(lambda bm, x=x, knee=knee: prism(bm, (x, 0.02, hip), knee, 0.085, 0.065, 6 if hi else 3), 'pants')
-        b.add(lambda bm, knee=knee, foot=foot: prism(bm, knee, foot, 0.06, 0.048, 6 if hi else 3), 'pants')
+        b.add(lambda bm, x=x, knee=knee: prism(bm, (x, 0.02, hip), knee, 0.09, 0.07, 6 if hi else 5), 'pants')
+        b.add(lambda bm, knee=knee, foot=foot: prism(bm, knee, foot, 0.065, 0.05, 6 if hi else 4), 'pants')
         if hi:
             b.add(lambda bm, foot=foot, x=x: prism(bm, (x, foot[1] + 0.06, 0.04), (x, foot[1] - 0.14, 0.04), 0.05, 0.045, 5, ell=(1.0, 0.75)), 'shoe')
-    # Rumpf (Trikot): Hüfte – Taille – Brust – Schultern
-    seg = 8 if hi else 4
+    # Rumpf (Trikot/Jacke): Hüfte – Taille – Brust – breite Schultern; genug Tiefe, damit er von schräg nicht flach wirkt
     if hi:
-        b.add(lambda bm: body(bm, [(hip - 0.02, 0.17, 0.11, 0.0), (hip + 0.22, 0.155, 0.1, 0.0), (sz - 0.18, 0.19, 0.115, -0.01), (sz, 0.2, 0.1, 0.0), (sz + 0.05, 0.08, 0.06, 0.0)], seg), 'shirt')
+        b.add(lambda bm: body(bm, [(hip - 0.02, 0.17, 0.12, 0.0), (hip + 0.22, 0.16, 0.115, 0.0), (sz - 0.18, 0.2, 0.13, -0.01), (sz, 0.215, 0.115, 0.0), (sz + 0.05, 0.085, 0.065, 0.0)], 8), 'shirt')
     else:
-        b.add(lambda bm: body(bm, [(hip - 0.02, 0.17, 0.11, 0.0), (sz - 0.05, 0.2, 0.11, -0.01), (sz + 0.05, 0.09, 0.06, 0.0)], seg), 'shirt')
-    # Hals, Kopf, Haare
+        b.add(lambda bm: body(bm, [(hip - 0.02, 0.17, 0.12, 0.0), (hip + 0.2, 0.16, 0.115, 0.0), (sz - 0.12, 0.205, 0.13, -0.01), (sz + 0.01, 0.215, 0.11, 0.0), (sz + 0.06, 0.09, 0.07, 0.0)], 6), 'shirt')
+    # Hals, Kopf, Haare (Haarkappe hebt den Kopf auch aus der Ferne vom Rumpf ab)
     if hi:
         b.add(lambda bm: prism(bm, (0, 0, sz), (0, 0, sz + 0.12), 0.05, 0.05, 6, caps=False), 'skin')
-        b.add(lambda bm: blob(bm, (0, -0.01, sz + 0.23), (0.095, 0.105, 0.12), 10, 7), 'skin')
-        b.add(lambda bm: blob(bm, (0, 0.015, sz + 0.27), (0.1, 0.107, 0.085), 10, 5), 'hair')
+        b.add(lambda bm: blob(bm, (0, -0.01, sz + 0.23), (0.1, 0.11, 0.125), 10, 7), 'skin')
+        b.add(lambda bm: blob(bm, (0, 0.015, sz + 0.275), (0.105, 0.112, 0.088), 10, 5), 'hair')
     else:
-        b.add(lambda bm: blob(bm, (0, -0.01, sz + 0.19), (0.1, 0.11, 0.135), 5, 3), 'skin')
-    # Arme: hängend, leicht nach vorn (Ober- und Unterarm starr, gedreht um die Schulter)
-    for x, arm in ((0.21, 0.5), (-0.21, 1.0)):
+        b.add(lambda bm: blob(bm, (0, -0.01, sz + 0.2), (0.105, 0.115, 0.13), 6, 4), 'skin')
+        b.add(lambda bm: blob(bm, (0, 0.02, sz + 0.25), (0.108, 0.114, 0.075), 6, 3), 'hair')
+    # Arme: Oberarm (Ärmel) und Unterarm (Haut), hängend, leicht nach vorn (starr, gedreht um die Schulter)
+    for x, arm in ((0.22, 0.5), (-0.22, 1.0)):
         sh = (x, 0.0, sz - 0.04)
         el = (x * 1.06, -0.07, sz - 0.33)
         wr = (x * 1.02, -0.2 if sit else -0.12, sz - 0.6)
         if hi:
-            b.add(lambda bm, sh=sh, el=el: prism(bm, sh, el, 0.055, 0.048, 6), 'shirt', arm)
-            b.add(lambda bm, el=el, wr=wr: prism(bm, el, wr, 0.045, 0.038, 6), 'skin', arm)
+            b.add(lambda bm, sh=sh, el=el: prism(bm, sh, el, 0.058, 0.05, 6), 'shirt', arm)
+            b.add(lambda bm, el=el, wr=wr: prism(bm, el, wr, 0.046, 0.038, 6), 'skin', arm)
             b.add(lambda bm, wr=wr: blob(bm, wr, (0.042, 0.042, 0.05), 6, 4), 'skin', arm)
         else:
-            b.add(lambda bm, sh=sh, wr=wr: prism(bm, sh, wr, 0.055, 0.042, 3), 'shirt', arm)
+            b.add(lambda bm, sh=sh, el=el: prism(bm, sh, el, 0.06, 0.052, 4, phase=math.pi / 4), 'shirt', arm)
+            b.add(lambda bm, el=el, wr=wr: prism(bm, el, wr, 0.048, 0.04, 4, phase=math.pi / 4), 'skin', arm)
     # Requisiten (in Ruhe unsichtbar; der Shader hebt sie über den Kopf): Schal zwischen den Händen, Karte
     b.add(lambda bm: quad(bm, (0, -0.1, sz + 0.55), 0.62, 0.16), 'prop', 0.0, 0.5)
     b.add(lambda bm: quad(bm, (0, -0.12, sz + 0.5), 0.5, 0.42), 'prop', 0.0, 1.0)
@@ -143,15 +144,15 @@ def build_far(b, pose, sz, hip, sit):
     foot = (0, -0.47, 0.06) if sit else (0, -0.02, 0.06)
     b.add(lambda bm: prism(bm, (0, 0.02, hip), knee, 0.16, 0.13, 4, ell=(1.0, 0.55), caps=False, phase=math.pi / 4), 'pants')
     b.add(lambda bm: prism(bm, knee, foot, 0.13, 0.1, 4, ell=(1.0, 0.5), caps=False, phase=math.pi / 4), 'pants')
-    # Rumpf: Hüfte bis Schultern
-    b.add(lambda bm: body(bm, [(hip - 0.02, 0.17, 0.11, 0.0), (sz + 0.03, 0.2, 0.1, 0.0)], 4), 'shirt')
-    # Kopf (Achtflächner); Haare färbt der Shader am Oberkopf
-    b.add(lambda bm: blob(bm, (0, -0.01, sz + 0.19), (0.105, 0.11, 0.14), 4, 2), 'skin')
+    # Rumpf: Hüfte – Brust – Schultern (sechseckig: von schräg noch körperhaft)
+    b.add(lambda bm: body(bm, [(hip - 0.02, 0.17, 0.12, 0.0), (sz - 0.1, 0.205, 0.13, -0.01), (sz + 0.04, 0.2, 0.1, 0.0)], 6), 'shirt')
+    # Kopf; Haare färbt der Shader am Oberkopf
+    b.add(lambda bm: blob(bm, (0, -0.01, sz + 0.2), (0.11, 0.115, 0.14), 5, 3), 'skin')
     # Arme ohne Deckel
-    for x, arm in ((0.21, 0.5), (-0.21, 1.0)):
+    for x, arm in ((0.22, 0.5), (-0.22, 1.0)):
         sh = (x, 0.0, sz - 0.04)
         wr = (x * 1.02, -0.2 if sit else -0.12, sz - 0.6)
-        b.add(lambda bm, sh=sh, wr=wr: prism(bm, sh, wr, 0.06, 0.045, 3, caps=False), 'shirt', arm)
+        b.add(lambda bm, sh=sh, wr=wr: prism(bm, sh, wr, 0.065, 0.05, 4, caps=False, phase=math.pi / 4), 'shirt', arm)
     b.add(lambda bm: quad(bm, (0, -0.1, sz + 0.55), 0.62, 0.16), 'prop', 0.0, 0.5)
     b.add(lambda bm: quad(bm, (0, -0.12, sz + 0.5), 0.5, 0.42), 'prop', 0.0, 1.0)
     return b

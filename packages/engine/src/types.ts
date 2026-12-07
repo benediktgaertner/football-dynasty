@@ -169,6 +169,11 @@ export interface Snapshot {
   setPiece?: { kind: 'corner' | 'free_kick' | 'penalty'; side: 'home' | 'away'; wall: string[]; /** vorgesehener Schütze */ taker?: string } | null;
   /** Laufender Ballflug (3D-Darstellung): Abspiel- und Ankunftstick, Start/Ziel in Platzkoordinaten */
   flight?: FlightInfo | null;
+  /**
+   * Sichtbarer Neustart von der Unterbrechung bis zur Ausführung (3D-Darstellung): Anstoß, Abstoß, Einwurf;
+   * Ausführender und Ausführungsort (Platzkoordinaten; beim Einwurf die Stelle, an der der Ball die Linie überquert hat)
+   */
+  restart?: { kind: 'kickoff' | 'goal_kick' | 'throw_in'; side: 'home' | 'away'; taker?: string; spot: [number, number] } | null;
   /** Ballkontakte der letzten Ticks [tick, Spieler-ID, Art] – Client entfernt Doppelte */
   touches?: Array<[number, string, TouchKind]>;
 }

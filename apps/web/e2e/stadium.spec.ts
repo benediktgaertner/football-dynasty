@@ -57,7 +57,6 @@ test.describe('Stadioneditor 3D', () => {
     await height(page, 'Gegengerade', 1);
     await page.getByLabel('Ränge Haupttribüne').selectOption('2');
     await page.getByTestId('mow-check').click();
-    await page.getByLabel('zweifarbig gestreift').check();
     await page.waitForTimeout(400);
     expect((await canvasShot(page)).equals(s1)).toBe(false); // sofort sichtbar
     const st = await stats(page);
@@ -76,7 +75,6 @@ test.describe('Stadioneditor 3D', () => {
     expect(saved.design.sides.main).toMatchObject({ h: 5, tiers: 2 });
     expect(saved.design.sides.back.h).toBe(1);
     expect(saved.design.mow).toBe('check');
-    expect(saved.design.net2).toMatch(/^#[0-9a-f]{6}$/i);
     expect(saved.design).not.toHaveProperty('capacity');
 
     // Neu laden: gleicher Entwurf, gleiche Tribünen

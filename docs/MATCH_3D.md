@@ -382,6 +382,107 @@ Befund vorher: Die 3D-Ansicht schob den Zielpunkt eines Passes während des Flug
 - **Gemessen** (20 Pässe, 725 Flugbilder, Prüfstand 1×): 0 Bilder mit Rückwärtsbewegung, 0 Tempozunahmen im Flug, seitliche Abweichung von der Linie Median 0 / 90 % ≤ 6 cm.
 - **Aufnahmen (1×):** Kurzpass, Steilpass mit Weiterrollen, abgefangener Pass, Seitenwechsel (hoch, Bogen und Aufsetzer).
 
+## Update Dezember 2026 (5): Echter Startpfad, Spielfluss, Neustarts, Schiedsrichter, Umgebung
+
+### Startpfad im regulären Spiel (geprüft)
+
+„Spiel starten“ im Spieltag (`Matchday.tsx`) → `/w/:worldId/match/:fixtureId` → `Match.tsx` → `MatchStage` →
+`MatchView3D`. Die 2D-Ansicht (`MatchPitch`) erscheint nur noch, wenn die 3D-Ansicht nicht laden kann (`failed3d`).
+Szene vom Server bis ins Bild: Engine-Tick (0,1 s) → `Presenter` (alle 2 Ticks ein `snapshot()`, Schnitte über
+`takeCut`) → WebSocket → `matchClient.ts` → Zeitleiste (`timeline.ts`, lineare Ballposition innerhalb einer Szene,
+neue Szene bei einem Schnitt) → `Director`/`BallModel` → Bild.
+
+Gefundene Ursachen, warum frühere Änderungen im normalen Spiel nicht zu sehen waren:
+- **Modelle aus dem Browser-Cache:** `/models/*.glb` hatten keine Version. Neue Modelle (Fans, Tore) kamen erst nach
+  dem Leeren des Caches an. Jetzt hängt an jeder Modell-URL der Inhalts-Hash (`modelUrl.ts`, `__MODEL_HASHES__` aus
+  `vite.config.ts`).
+- **2D-Einlauf:** Der 2D-Einlauf mit Hymne erschien, wenn das Laden der 3D-Modelle beim ersten Versuch scheiterte. Jetzt:
+  Laden mit einem zweiten Versuch, Vorladen schon im Spieltag (`preload.ts`), 2D nur noch als Notlösung.
+- **Einlauf-Leiste:** Die breite Leiste lag über der 3D-Ansicht. Jetzt eine kleine Pille unten rechts (Countdown,
+  „⏭ Überspringen“, Ton an/aus, „Einlauf immer überspringen“).
+- **Übergang zum Anstoß:** Der Server schickt während des Einlaufs ein Bild von Tick 0. Darin standen die Spieler noch
+  auf Platzhalterpositionen, und im Übergang liefen sie in die Ecken. Die Engine stellt jetzt schon im Konstruktor die
+  Anstoßaufstellung auf (Ausführender am Mittelpunkt).
+- **Engine läuft auf dem Match-Server:** Änderungen an Pässen, freien Bällen und Neustarts wirken erst nach dem Deploy
+  auf Fly.io.
+
+Aufnahme ab „Spiel starten“ (Prüfstand `harness.html` gegen den echten E2E-Match-Server, frisches Browserprofil =
+kalter Cache, 960 × 600, Software-Rendering): Laden 0,3–3,0 s → Totale mit Umgebung 3,0–4,4 s → Tunnel/Einlauf mit
+Schiedsrichter 4,4–13,6 s (7 → 23 Figuren) → Übergang zur Fernsehkamera 13,6–17,7 s → Anpfiff 17,7 s → erster Pass
+19,7 s. Ab 0,3 s durchgehend 3D, keine 2D-Ansicht; alle Modelle mit Inhalts-Hash frisch geladen (HTTP 200), keine
+Seitenfehler.
+
+### Pässe, freie Bälle, Bewegung ohne Ball (Engine)
+
+- **Pass in den Lauf:** Der Ball wird mit normalem Tempo gespielt und läuft mit Reibung aus. Treffpunkt ist der erste
+  Punkt auf diesem Weg, den der Läufer rechtzeitig erreicht (Laufzeit aus Richtung, Tempo, Antritt und Reaktion).
+  Schafft er das nicht, bevor der Ball liegt oder ins Aus geht, wird kürzer in den Lauf gespielt, nie langsamer.
+  Vorher erreichte der Läufer nur 59 % der gelungenen Steilpässe (der Ball rollte durch), jetzt 94 %.
+- **Fehlpass:** rollt mit Reibung aus, nie schneller als ein scharfer Pass (vorher bis × 1,25 über dem Höchsttempo).
+- **Freier Ball:** Für jeden freien Ball gibt es je Mannschaft einen Zuständigen (frühester erreichbarer Punkt, mit
+  Hysterese), dazu einen zweiten Mann: Im Ballbesitz bietet er sich kurz an, gegen den Ball sichert er torseitig.
+  Gegner des vorgesehenen Empfängers laufen nur hin, wenn sie vor ihm am Ball sind; sonst schließen sie Passwege.
+- **Kontakt entscheidet:** Wer zuerst in Reichweite ist, hat den Ball. Kommt ein Gegner höchstens 1,2 m später an,
+  entscheidet ein Zweikampf nach Spielerwerten. Wer einen Zweikampf verloren hat, darf den Ball nicht im selben Moment
+  zurückholen.
+- **Prüfung freie Bälle** (10 Partien `loose-0…9`): 11.362 Ticks mit freiem Ball, kein Tick ohne Zuständigen. Vorher
+  fiel die Zuständigkeit bei Einwürfen im Scheitel (Ball über Kopfhöhe) bis zu 0,5 s weg.
+- **Balance:** siehe `docs/BALANCING.md`, Update Dezember 2026 (5).
+
+### Neustarts
+
+- **Anstoß** (Spielbeginn, nach Toren, 2. Halbzeit): Ball auf dem Mittelpunkt, beide Mannschaften in ihrer Hälfte,
+  Ausführender am Ball. Er steht bis zur Ausführung und spielt dann per Fußkontakt einen Pass zu einem Mitspieler.
+  Er dribbelt nicht, denn er darf den Ball nicht zweimal spielen.
+- **Abstoß:** Der Torwart legt den Ball an der Torraumlinie ab, geht zurück, läuft an und spielt kurz oder lang.
+  Mitspieler bieten sich an (kurz, Tiefe, breit).
+- **Einwurf:** Markierung am Ausführungsort. Wurf mit beiden Händen über den Kopf, die Flugbahn beginnt an den Händen.
+  Drei Mitspieler bieten sich an (kurz entgegen, Linie entlang in die Tiefe, innen). Kein Zweikampf gegen den Werfer.
+- **Prüfung** (10 Partien `rs-0…9`, Engine): 51 Anstöße, 71 Abstöße, 30 Einwürfe. Der Ausführende bewegt sich mit dem
+  Ball 0 m bis zum Abspiel. Anstöße alle per Fuß, kein Spieler in der gegnerischen Hälfte; Abstöße 37 lang, 20 kurz,
+  14 in die Tiefe; Einwürfe alle aus den Händen. Spieldauer bei 1×: Presenter-Test 300–360 s (327 s Spielzeit plus
+  Halbzeit und Wiederanstöße).
+
+### Schiedsrichter
+
+Eigenes Modell in Schiedsrichterfarben: die erste Farbe aus Schwarz, Gelb, Grün und Rot, die sich von beiden Trikots,
+Hosen und Torwarttrikots deutlich unterscheidet. Er führt beim Einlauf beide Mannschaften aus dem Tunnel und steht zur
+Hymne in der Mitte. Im Spiel läuft er auf der Diagonale mit, mindestens 10 m vom Ball entfernt, gedämpft und höchstens
+7 m/s schnell. Beim Anstoß steht er am Mittelkreis.
+
+### Tornetze
+
+- Das Netz ist vollständig weiß (Seiten, Dach, Rückwand) und aus der Fernsehkamera sichtbar.
+- Ein Treffer beult das Netz örtlich und je nach Balltempo aus, danach schwingt es gedämpft zurück. Maßgeblich ist das
+  Tempo beim Überqueren der Torlinie (im Netz bremst die Darstellung den Ball schon ab; vorher ergab jeder Treffer die
+  Mindeststärke 0,25). Prüfung m3d-1, beide Tore: Schuss ≈ 30 m/s, Stärke 1,0, Ausbeulung ab +100 ms sichtbar.
+- Beim ersten Netzkontakt erklingt ein kurzes Netzgeräusch über den Mixer, also mit Lautstärke und Stummschaltung.
+- Ein Ball, der hinter der Torlinie an den Ausführungsort zurückgelegt wird, fliegt über die Latte und nicht durch
+  das Netz.
+
+### 3D-Fans
+
+- **Prüfung:** seitliche Kamerafahrt an der Choreo-Tribüne (81.000 bzw. 60.000 Plätze, Derby-Choreo):
+  - Karten in Fanhänden;
+  - beim Einlauf Schals über dem Kopf (Heimfans);
+  - Kopf, Rumpf, Arme und Beine erkennbar;
+  - unterschiedliche Größe, Statur, Kleidung, Haut und Haare.
+- **Fehler behoben:** Nach einem Kameraschnitt fehlten bis zu 0,3 s ganze Blöcke, vor allem an der Haupttribüne nach
+  dem Wechsel von der Fernsehkamera auf eine Nahaufnahme.
+  - Ursache: Der Fern-Shader blendet alle Fans im Nah-Radius der letzten Auswahl aus, das Nah-Modell zeigte aber nur die
+    damals sichtbaren.
+  - Lösung: Nach einem Schnitt, einem schnellen Schwenk oder geänderter Tribünen-Sichtbarkeit wird sofort neu gewählt.
+
+### Umgebung außerhalb des Stadions (`surroundings.ts`)
+
+- **Kleines Stadion:** Wiese, Baumgruppen, Zufahrt mit Baumreihe, Parkplatz mit Autos, Häuser mit Satteldach.
+- **Mittel/groß:** Vorplatz mit Wegen, Laternen, große Parkplätze, Ringstraße und Stadtstraße, Skyline mit Fenstern
+  hinter der Gegentribüne.
+- **Gelände:** sanfte Hügel ab ≈ 230 m, Straßen bleiben eben.
+- **Himmel:** Verlauf, Sonnenschein in Sonnenrichtung, leichte Wolken.
+- **Nebel und Licht:** Ferner Dunst in der Horizontfarbe, Wetter wie im Stadion.
+- **Kosten:** alles instanziert, keine Schatten.
+
 ## Engine-Änderung: Abpraller nach Paraden
 
 - **Bisher:** Paraden gingen zu 32 % zur Ecke, sonst hielt der Torwart den Ball fest.

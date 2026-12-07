@@ -162,13 +162,7 @@ export function StadiumDesigner({ name, capacity, attendance, design, homeColors
               ))}
             </div>
           </div>
-          <div className="grid grid-cols-2 gap-2">
-            {color('Netz', d.net, (v) => set({ net: v }))}
-            <div className="flex flex-col gap-1 text-sm">
-              <label className="flex items-center gap-2"><input type="checkbox" checked={d.net2 !== null} onChange={(e) => set({ net2: e.target.checked ? homeColors[0] : null })} className="h-5 w-5 accent-[var(--fd-accent)]" />zweifarbig gestreift</label>
-              {d.net2 !== null && <input type="color" value={d.net2} onChange={(e) => set({ net2: e.target.value })} aria-label="Zweite Netzfarbe" className="h-10 w-full cursor-pointer rounded-lg border border-olive-600 bg-transparent" />}
-            </div>
-          </div>
+          <p className="text-xs text-olive-300">Tornetze sind immer weiß (wie im echten Spielbetrieb).</p>
           <div className="grid grid-cols-3 gap-2">
             {color('Tribünen', d.stand, (v) => set({ stand: v }))}
             {color('Sitze', d.seat, (v) => set({ seat: v }))}

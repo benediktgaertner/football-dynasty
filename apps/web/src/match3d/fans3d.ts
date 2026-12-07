@@ -11,6 +11,7 @@
  * Leistung (volles Großstadion, ~80.000 Fans): grobes Modell ≈ 90 Dreiecke, rund 50 Zeichenaufrufe, keine Schatten,
  * pro Bild nur Uniforms – Instanzdaten werden einmal hochgeladen (Kartenfarben nur bei einem Choreo-Wechsel).
  */
+import { modelUrl } from './modelUrl';
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import type { CrowdPlan, Span } from './crowdPlan';
@@ -20,9 +21,9 @@ const PL = 105, PW = 68;
 /** Sitzbreite (m) – wie stadiumLayout (2 Plätze je Meter) */
 const SEAT_W = 0.5;
 /** Fans näher als dieser Abstand (m) zur Kamera bekommen das feine Modell */
-const NEAR_R = 34;
+const NEAR_R = 40;
 /** weite Stufe (LOD2) ab dieser Entfernung, umgerechnet auf ein 40°-Bildfeld (Teleobjektiv ⇒ später) */
-const FAR_D = 72;
+const FAR_D = 85;
 /** sehr weit (Luftbild): nur Rumpf, Kopf, Schal/Karte (LOD3) */
 const TINY_D = 150;
 const NEAR_MAX = 3000;
@@ -36,7 +37,7 @@ let cache: Promise<FanMeshes> | null = null;
 /** fans.glb einmal laden (geteilt zwischen Spiel und Editor) */
 export function loadFanMeshes(base = '/models/'): Promise<FanMeshes> {
   if (cache) return cache;
-  cache = new GLTFLoader().loadAsync(base + 'fans.glb').then((g) => {
+  cache = new GLTFLoader().loadAsync(modelUrl(base, 'fans.glb')).then((g) => {
     const get = (name: string) => {
       let mesh: THREE.Mesh | null = null;
       g.scene.traverse((o) => { if (!mesh && (o as THREE.Mesh).isMesh && (o.name === name || o.parent?.name === name)) mesh = o as THREE.Mesh; });
@@ -175,22 +176,34 @@ const VERT_BODY = /* glsl */`
   float clapOn = step(fract(t / 13.0 + r * 3.7), 0.18 + 0.5 * ex) * step(r, 0.25 + 0.7 * ex);
   if (ultra) clapOn = max(clapOn, step(0.4, fract(t / 9.0 + r * 1.3)));
   float aL = 0.0, aR = 0.0, bL = 0.0, bR = 0.0;
-  if (clapOn > 0.5) { aL = aR = 1.15 + 0.1 * sin(r * 20.0); float k = 0.5 + 0.5 * sin(t * 13.8 + r * 6.28); bL = -(0.2 + 0.19 * k); bR = 0.2 + 0.19 * k; }
-  if (carrier > 2.5) { aL = aR = 1.9; bL = -0.1; bR = 0.1; }
+  // Klatschen vor der Brust (starre Arme: schräg nach vorn-unten, Hände treffen sich vor dem Körper)
+  if (clapOn > 0.5) { aL = aR = 0.82 + 0.1 * sin(r * 20.0); float k = 0.5 + 0.5 * sin(t * 13.8 + r * 6.28); bL = -(0.42 + 0.2 * k); bR = 0.42 + 0.2 * k; }
+  // Spruchband am Zaun: Hände an der Oberkante vor dem Körper
+  if (carrier > 2.5) { aL = aR = 0.6; bL = -0.05; bR = 0.05; }
   else if (carrier > 1.5) { aR = 2.75 + 0.15 * sin(t * 2.0 + r * 9.0); aL = 1.3; }
   if (scarf > 0.5) { aL = aR = 2.55 + 0.08 * sin(t * 1.7 + r * 9.0); bL = 0.28; bR = -0.28; }
   if (card > 0.5) { aL = aR = 2.45; bL = 0.25; bR = -0.25; }
+  // Ruhehaltung je Fan: Arme verschränkt, Hände in den Taschen, ein Arm angewinkelt (Becher) – sonst hängend
+  float pose = fract(r * 5.31);
+  if (aL == 0.0 && aR == 0.0 && card < 0.5 && scarf < 0.5 && carrier < 1.5) {
+    if (pose < 0.24) { aL = aR = 0.8; bL = -0.62; bR = 0.62; }
+    else if (pose < 0.38) { aL = aR = -0.14; bL = 0.12; bR = -0.12; }
+    else if (pose < 0.5) { aR = 0.95; bR = 0.35; }
+    else { aL = 0.08 * fract(r * 2.9); aR = 0.08 * fract(r * 4.1); }
+  }
   if (cheer > 0.0) { float w = 2.7 + 0.35 * sin(t * 7.0 + r * 12.0); aL = mix(aL, w, cheer); aR = mix(aR, w - 0.15 * sin(t * 5.0 + r), cheer); bL = mix(bL, 0.25, cheer); bR = mix(bR, -0.25, cheer); }
   // Springen (Tor, Ultras im Takt)
   float jump = cheer * step(r, 0.75) * abs(sin((tg * 1.9 + r * 3.0) * 3.14159)) * 0.3;
   if (ultra && walk < 0.5) jump += 0.06 * max(0.0, sin(t * 12.6 + r * 2.0)) * step(0.5, ex);
   float part = aPart.x, armId = aPart.y, prop = aPart.z;
-  vec3 p = position + aStand * stand;
+  // Statur je Fan (Größe, Breite) – keine Reihe aus Klonen
+  float hs = 0.93 + 0.14 * fdH1(r * 13.1), ws = 0.92 + 0.18 * fdH1(r * 7.7);
+  vec3 p = (position + aStand * stand) * vec3(ws, hs, ws);
   vec3 nrm = objectNormal;
-  float shY = mix(1.05, 1.42, stand) - 0.04;
+  float shY = (mix(1.05, 1.42, stand) - 0.04) * hs;
   if (armId > 0.25) {
     bool left = armId < 0.75;
-    vec3 piv = vec3(left ? 0.21 : -0.21, shY, 0.0);
+    vec3 piv = vec3(left ? 0.22 * ws : -0.22 * ws, shY, 0.0);
     float a = left ? aL : aR, b = left ? bL : bR;
     vec3 v = fdRotY(fdRotX(p - piv, -a), b);
     p = piv + v;
@@ -204,6 +217,12 @@ const VERT_BODY = /* glsl */`
     if (isCard) p = c + (p - c) * vec3(1.15, 1.45, 1.0) + vec3(0.0, 0.08, 0.0);
     p = mix(vec3(0.0, shY, 0.0), p, use);
   }
+  // Oberkörper leicht vorgebeugt (stehend und bei Spannung stärker), Gewicht verlagern (stehend)
+  float hipY = mix(0.47, 0.92, stand) * hs;
+  float lean = (0.03 + 0.09 * fract(r * 11.3)) * mix(0.5, 1.0, stand) + 0.07 * ex * stand;
+  if (p.y > hipY) { vec3 hv = vec3(0.0, hipY, 0.0); p = hv + fdRotX(p - hv, lean); nrm = fdRotX(nrm, lean); }
+  float sway = stand * 0.045 * sin(t * (0.45 + 0.35 * fract(r * 3.1)) + r * 40.0);
+  p = fdRotZ(p, sway); nrm = fdRotZ(nrm, sway);
   p.y += jump;
   // Farbe
   vec3 col = aLook.rgb;
@@ -281,7 +300,9 @@ export function buildFans3D(o: Fans3DOptions): Fans3D {
         const r = rnd();
         if (r >= fill) continue;
         if (myGaps.length && myGaps.some((g) => f >= g.f0 && f <= g.f1 && row + 0.5 >= g.r0 && row + 0.5 <= g.r1)) continue;
-        const x = a[0] + (b[0] - a[0]) * u - PL / 2, z = a[1] + (b[1] - a[1]) * u - PW / 2;
+        // nicht exakt auf der Sitzmitte: etwas seitlich und vor/zurück (keine Reihe wie mit dem Lineal gezogen)
+        const tl = Math.hypot(b[0] - a[0], b[1] - a[1]) || 1, jt = (rnd() - 0.5) * 0.12, jn = (rnd() - 0.5) * 0.08;
+        const x = a[0] + (b[0] - a[0]) * u + ((b[0] - a[0]) / tl) * jt + nx * jn - PL / 2, z = a[1] + (b[1] - a[1]) * u + ((b[1] - a[1]) / tl) * jt + ny * jn - PW / 2;
         // Blick zum Spielfeld (gegen die Tribünennormale), leicht gestreut
         const yaw = Math.atan2(-nx, -ny) + (rnd() - 0.5) * 0.35;
         const grp: FanGroup = aw ? 1 : ul ? 4 : sc.palette === 'home' ? 0 : 2;
@@ -399,11 +420,14 @@ export function buildFans3D(o: Fans3DOptions): Fans3D {
   disposables.push(nearG);
   const nearIdx: number[] = [];
   const lodPos = new THREE.Vector3();
-  let lastPick = -1;
-  const camPos = new THREE.Vector3();
+  let lastPick = -1, pickVis = -1;
+  const camPos = new THREE.Vector3(), pickDir = new THREE.Vector3(), curDir = new THREE.Vector3();
   const frustum = new THREE.Frustum(), pm = new THREE.Matrix4();
+  const visCount = () => { let n = 0; for (const c of chunks) if (c.mesh!.visible) n++; return n; };
   const pickNear = (cam: THREE.Camera) => {
     cam.getWorldPosition(camPos);
+    cam.getWorldDirection(pickDir);
+    pickVis = visCount();
     pm.multiplyMatrices(cam.projectionMatrix, cam.matrixWorldInverse);
     frustum.setFromProjectionMatrix(pm);
     nearIdx.length = 0;
@@ -527,7 +551,12 @@ export function buildFans3D(o: Fans3DOptions): Fans3D {
       shared.uTime.value = o.reduced ? 0 : t;
       shared.uMood.value.set(mood.home, mood.away, mood.goalHome, mood.goalAway);
       shared.uAct.value.x = mood.walkout ? 1 : 0;
-      if (lastPick < 0 || t - lastPick > 0.3 || t < lastPick) { lastPick = t; pickNear(cam); }
+      // Der Fern-Shader blendet alles im Nah-Radius um die letzte Auswahl aus, das Nah-Modell zeigt aber nur, was damals
+      // im Bild war: nach einem Kameraschnitt, schnellem Schwenk oder geänderter Sichtbarkeit sofort neu wählen,
+      // sonst fehlen bis zur nächsten Auswahl ganze Blöcke
+      cam.getWorldDirection(curDir);
+      const jump = lodPos.distanceToSquared(camPos) > 9 || curDir.dot(pickDir) < 0.985 || visCount() !== pickVis;
+      if (jump || lastPick < 0 || t - lastPick > 0.3 || t < lastPick) { lastPick = t; pickNear(cam); }
     },
     flagAnchor(k) {
       const i = flagFan[k];

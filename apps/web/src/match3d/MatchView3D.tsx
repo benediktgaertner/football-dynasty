@@ -12,9 +12,9 @@ import type { MatchEvent, RosterTeam, StadiumView } from '../lib/matchClient';
 import type { MatchSound } from '../lib/fanAudio';
 import { createMatchFeed } from '../lib/matchFeed';
 import { loadAssets, type Assets } from './assets';
-import { appearanceFor, keeperKits, teamKit, type TeamKit } from './appearance';
+import { appearanceFor, keeperKits, refereeKit, teamKit, type TeamKit } from './appearance';
 import { BallModel } from './ball';
-import { Director } from './director';
+import { Director, REF_ID, REF_KICKOFF } from './director';
 import { buildPlayer } from './playerModel';
 import { fanSetup } from './crowd';
 import { buildStadium, PL, PW } from './stadium';
@@ -106,6 +106,12 @@ export function MatchView3D({ source, teams, homeColor, awayColor, stadium, slow
   const [ready, setReady] = useState(false);
   const live = useRef({ slow, camera, onFrame, events, sound, onEvent, onError, walkout, idle });
   live.current = { slow, camera, onFrame, events, sound, onEvent, onError, walkout, idle };
+  // Netzgeräusch kommt aus der 3D-Ansicht (sichtbarer Netzkontakt), solange sie läuft
+  useEffect(() => {
+    if (!sound) return;
+    sound.netFromView = true;
+    return () => { sound.netFromView = false; };
+  }, [sound]);
 
   useEffect(() => {
     const el = wrap.current!;
@@ -139,7 +145,7 @@ export function MatchView3D({ source, teams, homeColor, awayColor, stadium, slow
     renderer.domElement.setAttribute('data-testid', 'match-3d-canvas');
     el.appendChild(renderer.domElement);
     const scene = new THREE.Scene();
-    const cam = new THREE.PerspectiveCamera(24, 16 / 9, 0.5, 600);
+    const cam = new THREE.PerspectiveCamera(24, 16 / 9, 0.5, 760);
     const stad = buildStadium(scene, {
       clubId: teams.home.clubId,
       homeColor, awayColor, design: stadium?.design ?? null, capacity: stadium?.capacity ?? null, weather: stadium?.weather ?? 'cloudy',
@@ -166,6 +172,12 @@ export function MatchView3D({ source, teams, homeColor, awayColor, stadium, slow
     let assets: Assets | null = null;
     let director: Director | null = null;
     let ball: BallModel | null = null;
+    // Einwurf: Markierung der Stelle, an der der Ball die Seitenlinie überquert hat
+    const throwMark = new THREE.Mesh(new THREE.RingGeometry(0.32, 0.46, 32), new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.85, depthWrite: false }));
+    throwMark.rotation.x = -Math.PI / 2;
+    throwMark.renderOrder = 1;
+    throwMark.visible = false;
+    scene.add(throwMark);
     const roster = new Map<string, { side: 'home' | 'away'; shirt: number; keeper: boolean }>();
     for (const side of ['home', 'away'] as const) for (const p of teams[side].players) roster.set(p.id, { side, shirt: p.shirt, keeper: p.position === 'GK' });
     const kits: Record<'home' | 'away', TeamKit> = { home: teamKit(teams.home, homeColor), away: teamKit(teams.away, awayColor) };
@@ -189,6 +201,15 @@ export function MatchView3D({ source, teams, homeColor, awayColor, stadium, slow
         scene.add(inst.root);
         sharpen(inst.root);
         director.add(id, r.side, r.keeper, inst, type.height);
+      }
+      // Schiedsrichter (nur Darstellung): führt beim Einlauf die Teams heraus, läuft im Spiel diagonal mit
+      if (!built.has(REF_ID)) {
+        built.add(REF_ID);
+        const type = { ...appearanceFor('referee-' + teams.home.clubId + '-' + teams.away.clubId), sleeves: 'short' as const, socks: 'plain' as const };
+        const inst = buildPlayer(assets, type, refereeKit([kits.home, kits.away, gk.home, gk.away]), { number: null });
+        scene.add(inst.root);
+        sharpen(inst.root);
+        director.add(REF_ID, 'home', false, inst, type.height);
       }
     };
 
@@ -221,7 +242,8 @@ export function MatchView3D({ source, teams, homeColor, awayColor, stadium, slow
       introKey = key;
       const cast: IntroMember[] = [];
       if (director) for (const c of director.players.values()) { const r = roster.get(c.id); if (r) cast.push({ id: c.id, side: r.side, keeper: r.keeper, shirt: r.shirt }); }
-      intro = new IntroScript(total, cast, (id) => kickoffAt.get(id) ?? null, {
+      if (director?.players.has(REF_ID)) cast.push({ id: REF_ID, side: 'home', keeper: false, shirt: 0, referee: true });
+      intro = new IntroScript(total, cast, (id) => (id === REF_ID ? REF_KICKOFF : kickoffAt.get(id) ?? null), {
         opening: stad.type.opening, depth: stad.layout.depth, height: stad.layout.height,
         choreo: stad.crowd.choreoFocus(), tunnel: stad.tunnel,
       });
@@ -232,6 +254,9 @@ export function MatchView3D({ source, teams, homeColor, awayColor, stadium, slow
     let introNow: { t: number; total: number } | null = null;
     // Netzbewegung: Ball erreicht das Netz (einmal je Torflug)
     let netDone = false;
+    // Balltempo der letzten Bilder (m/s): Im Netz bremst die Darstellung den Ball schon ab, die Netzstärke richtet sich
+    // daher nach dem Tempo beim Überqueren der Torlinie
+    let lineSp = 0;
     const prevBall: [number, number, number] = [PL / 2, PW / 2, 0];
 
     const resize = () => {
@@ -462,16 +487,27 @@ export function MatchView3D({ source, teams, homeColor, awayColor, stadium, slow
         const gd = bs.p[0] < 0 ? -bs.p[0] : bs.p[0] > PL ? bs.p[0] - PL : -1;
         const inGoal = gd > 0.25 && Math.abs(bs.p[1] - PW / 2) < 3.9 && bs.p[2] < 2.6;
         if (inGoal && !netDone && !big) {
+          // erster Netzkontakt: Rückwand, Seitennetz oder Dach (die Torlinie selbst löst nichts aus)
           const back = 2.2 - (1.2 * Math.max(0, Math.min(2.44, bs.p[2]))) / 2.44;
           const sp = dt > 0 ? Math.hypot(bs.p[0] - prevBall[0], bs.p[1] - prevBall[1], bs.p[2] - prevBall[2]) / dt : 0;
-          if (gd >= back - 0.45 || sp < 1) {
+          lineSp = Math.max(lineSp, sp);
+          const side = Math.abs(bs.p[1] - PW / 2) > 3.66 - 0.3, roof = bs.p[2] > 2.44 - 0.3;
+          if (gd >= back - 0.45 || ((side || roof) && gd > 0.6) || sp < 1) {
             netDone = true;
-            const strength = Math.max(0.25, Math.min(1, sp / 25));
+            const strength = Math.max(0.25, Math.min(1, lineSp / 25));
             stad.netHit([bs.p[0], bs.p[1], bs.p[2]], strength, now / 1000);
+            // Netzgeräusch im selben Bild wie die Netzbewegung (Lautstärke/Stummschaltung über den Mixer)
+            if (h.freeze === null) live.current.sound?.netContact(strength);
             h.probe.net = { t: now / 1000, goal: bs.p[0] > PL / 2 ? 1 : 0, strength };
           }
         } else if (!inGoal) netDone = false;
+        // Tempo vor der Torlinie merken (gleitend, damit ein einzelnes kurzes Bild nichts verfälscht)
+        if (!inGoal && dt > 0) lineSp = big ? 0 : Math.max(lineSp * 0.6, Math.hypot(bs.p[0] - prevBall[0], bs.p[1] - prevBall[1], bs.p[2] - prevBall[2]) / dt);
         prevBall[0] = bs.p[0]; prevBall[1] = bs.p[1]; prevBall[2] = bs.p[2];
+        // Einwurfstelle markieren (bis der Ball geworfen ist)
+        const rsT = tl.frameAt(T)?.s.restart;
+        throwMark.visible = rsT?.kind === 'throw_in' && !big;
+        if (rsT && throwMark.visible) throwMark.position.set(rsT.spot[0] - PL / 2, 0.03, (rsT.spot[1] < PW / 2 ? 0 : PW) - PW / 2);
         const pr = h.probe;
         pr.ball[0] = bs.p[0]; pr.ball[1] = bs.p[1]; pr.ball[2] = bs.p[2]; pr.mode = bs.mode; pr.fade = 0; pr.latest = tl.lastTick; pr.flight = bs.flight; pr.T = T;
         // Bild ohne Zeitfortschritt (Aufnahme-Takt rendert doppelt): Messwerte des letzten Fortschritts behalten
@@ -500,9 +536,10 @@ export function MatchView3D({ source, teams, homeColor, awayColor, stadium, slow
       }
       const wk = live.current.walkout;
       const w0 = wk ? (wk.startedAt ?? wk.endsAt - 12000) : 0;
+      // erst Sichtbarkeit (Haupttribüne hinter der Kamera), dann Fans: die Nah-Auswahl sieht so schon den neuen Stand
+      stad.cull(cam);
       stad.crowd.update(now / 1000, dt, { walkout: wk && introNow ? { elapsedMs: introNow.t * 1000, totalMs: wk.endsAt - w0 } : null, minute: shown?.s.minute ?? 0, cam });
       stad.update(now / 1000);
-      stad.cull(cam);
       h.probe.cam[0] = cam.position.x + PL / 2; h.probe.cam[1] = cam.position.z + PW / 2; h.probe.cam[2] = cam.position.y;
       renderer.render(scene, cam);
       fpsN++; fpsAcc += dt;
@@ -526,7 +563,9 @@ export function MatchView3D({ source, teams, homeColor, awayColor, stadium, slow
     // Spieler, Baukasten (Tore aus Blender, Architektur des Stadiontyps) und 3D-Fans gemeinsam laden; fehlen
     // Baukasten oder Fans, bleibt das einfache Stadion (Tore, Zuschauertextur) stehen
     const soft = <T,>(p: Promise<T>) => p.catch((e) => { console.warn(e); return null; });
-    Promise.all([loadAssets(), soft(loadKit()), soft(loadFanMeshes())]).then(([a, kit, fans]) => {
+    // Spieler/Bewegungen: bei einem Netzfehler einmal erneut versuchen, bevor auf 2D umgeschaltet wird
+    const players = loadAssets().catch((e) => { console.warn(e); return new Promise<Awaited<ReturnType<typeof loadAssets>>>((res, rej) => setTimeout(() => loadAssets().then(res, rej), 1500)); });
+    Promise.all([players, soft(loadKit()), soft(loadFanMeshes())]).then(([a, kit, fans]) => {
       if (disposed) return;
       stad.upgrade(kit, fans);
       sharpen(stad.group);

@@ -63,7 +63,7 @@ test.describe('Einlauf & Hymne überspringen', () => {
     expect((await pitch(page)).mode).toBe('walkout');
     const s = await st(page);
     expect(s.walkoutEndsAt - s.walkoutStartedAt).toBeGreaterThan(17_000); // 15 s Hymne + Ausklang
-    await expect(page.getByTestId('skip-walkout')).toHaveText(/Einlauf & Hymne überspringen/);
+    await expect(page.getByTestId('skip-walkout')).toHaveText(/Überspringen/);
     const t = Date.now();
     await page.getByTestId('skip-walkout').click();
     await expectImmediateKickoff(page, t);

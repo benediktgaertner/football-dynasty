@@ -496,12 +496,14 @@ export class StadiumMixer {
   }
 
   /** Ball im Netz (Tor) bzw. leiser im Außennetz */
-  net(outside = false) {
+  net(outside = false, strength = 1) {
     if (!this.active || !this.once('net', 700)) return;
     const at = this.ctx!.currentTime + 0.005;
-    const f = this.noiseBurst(at, outside ? 0.35 : 0.6, outside ? 0.08 : 0.16, 4200, 0.7, this.bus.sfx!, 'highpass', 0.02);
-    f.frequency.setValueAtTime(5500, at); f.frequency.exponentialRampToValueAtTime(1800, at + 0.4);
-    this.noiseBurst(at, 0.08, outside ? 0.05 : 0.1, 180, 1, this.bus.sfx!, 'lowpass');
+    // kurz und dezent; härtere Schüsse etwas lauter und länger
+    const k = 0.55 + 0.45 * Math.max(0, Math.min(1, strength));
+    const f = this.noiseBurst(at, (outside ? 0.3 : 0.45) * (0.8 + 0.2 * k), (outside ? 0.07 : 0.13) * k, 4200, 0.7, this.bus.sfx!, 'highpass', 0.015);
+    f.frequency.setValueAtTime(5500, at); f.frequency.exponentialRampToValueAtTime(1800, at + 0.35);
+    this.noiseBurst(at, 0.07, (outside ? 0.05 : 0.09) * k, 180, 1, this.bus.sfx!, 'lowpass');
   }
 
   /** Ballkontakt: dumpfer Schlag (Pass leise, Schuss kräftiger) */

@@ -12,7 +12,7 @@
 const PL = 105, PW = 68;
 
 export type IntroPhase = 'totale' | 'tunnel' | 'line' | 'kickoff';
-export interface IntroMember { id: string; side: 'home' | 'away'; keeper: boolean; shirt: number }
+export interface IntroMember { id: string; side: 'home' | 'away'; keeper: boolean; shirt: number; referee?: boolean }
 export interface IntroShot { pos: [number, number, number]; look: [number, number, number]; fov: number }
 export interface IntroPose {
   x: number; y: number;
@@ -87,6 +87,8 @@ function along(p: Path, s: number, out: [number, number, number, number]): void 
   out[2] = (b[0] - a[0]) / seg; out[3] = (b[1] - a[1]) / seg;
 }
 
+/** Blick zum Anstoßpunkt (Director-Konvention atan2(dx, dy)) */
+const yawToCenter = (x: number, y: number) => Math.atan2(PL / 2 - x, PW / 2 - y);
 const smooth = (x: number) => (x <= 0 ? 0 : x >= 1 ? 1 : x * x * (3 - 2 * x));
 const mix = (a: number, b: number, t: number) => a + (b - a) * t;
 
@@ -117,7 +119,7 @@ export class IntroScript {
     this.tun = o.tunnel ? [o.tunnel[0], Math.max(PW + 4, Math.min(PW + 14, o.tunnel[1]))] : TUNNEL;
     for (const side of ['home', 'away'] as const) {
       // Reihenfolge: Torwart hinter dem Kapitän (niedrigste Nummer vorn), sonst nach Rückennummer
-      const team = cast.filter((m) => m.side === side).sort((p, q) => p.shirt - q.shirt);
+      const team = cast.filter((m) => m.side === side && !m.referee).sort((p, q) => p.shirt - q.shirt);
       const gk = team.findIndex((m) => m.keeper);
       if (gk > 1) team.splice(1, 0, team.splice(gk, 1)[0]!);
       const n = team.length, sg = side === 'home' ? -1 : 1;
@@ -128,6 +130,9 @@ export class IntroScript {
         this.paths.set(m.id, { path: polyPath(raw), member: m, queue: k });
       });
     }
+    // Schiedsrichter führt beide Mannschaften an: mittig vor den beiden Spitzen, steht in der Aufstellung zwischen den Reihen
+    const ref = cast.find((m) => m.referee);
+    if (ref) this.paths.set(ref.id, { path: polyPath([[this.tun[0], this.tun[1] + 1.2 - QUEUE_GAP], [this.tun[0], LINE_Y]]), member: ref, queue: -1 });
     const t = this.times;
     let longest = 0;
     for (const p of this.paths.values()) longest = Math.max(longest, p.path.total);
@@ -177,7 +182,7 @@ export class IntroScript {
     out.vx = (tx - ax) * dk; out.vy = (ty - ay) * dk;
     out.visible = true;
     // am Platz: zum Gegner (Heim spielt nach +x)
-    out.yaw = u >= 1 ? (e.member.side === 'home' ? Math.PI / 2 : -Math.PI / 2) : null;
+    out.yaw = u >= 1 ? (e.member.referee ? yawToCenter(out.x, out.y) : e.member.side === 'home' ? Math.PI / 2 : -Math.PI / 2) : null;
     return true;
   }
 

@@ -15,6 +15,8 @@ export interface Snapshot {
   flight?: FlightInfo | null;
   /** Ballkontakte der letzten Ticks [tick, Spieler-ID, Art] */
   touches?: Array<[number, string, TouchKind]>;
+  /** Sichtbarer Neustart bis zur Ausführung (Anstoß, Abstoß, Einwurf; neuere Server): Ausführender und Ort in Platzmetern */
+  restart?: { kind: 'kickoff' | 'goal_kick' | 'throw_in'; side: Side; taker?: string; spot: [number, number] } | null;
 }
 export type TouchKind = 'pass' | 'shot' | 'header' | 'cross' | 'throw' | 'control' | 'tackle' | 'intercept' | 'clear' | 'save' | 'catch' | 'parry' | 'block';
 export type FlightResult = 'ok' | 'lost' | 'offside' | 'goal' | 'save' | 'parry' | 'post' | 'wide' | 'block' | 'clear';

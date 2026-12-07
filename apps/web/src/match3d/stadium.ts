@@ -4,13 +4,14 @@
  * y = Breite (0–68); Welt: X = x − 52,5, Z = y − 34, Y nach oben (Kamera auf der Seite y = 68).
  */
 import * as THREE from 'three';
+import { buildSurroundings } from './surroundings';
 import type { StadiumDesign } from '../lib/matchClient';
 import { buildCrowd, type Crowd, type CrowdFans } from './crowd';
 import { CROWD_TILE_M, CROWD_TILE_ROWS } from './crowdPlan';
 import { resolveDesign, stadiumLayout, type ResolvedDesign, type StadiumLayout, type StandSection } from './stadiumLayout';
 import { stadiumTypeFor, typedDesign, type StadiumType } from './stadiumTypes';
 import { pitchProfile, type PitchProfile } from './pitchProfile';
-import { buildArchitecture, buildKitGoal, netTexture as kitNetTexture, type Architecture, type Kit, type KitGoal } from './stadiumKit';
+import { buildArchitecture, buildKitGoal, NET_FRAG, netTexture as kitNetTexture, type Architecture, type Kit, type KitGoal } from './stadiumKit';
 import type { FanMeshes } from './fans3d';
 
 export const PL = 105;
@@ -169,7 +170,7 @@ function netTexture(c1: string, c2: string | null): THREE.CanvasTexture {
   c.width = 64 * NET_CELLS; c.height = 64;
   const g = c.getContext('2d')!;
   g.clearRect(0, 0, c.width, 64);
-  g.lineWidth = 3;
+  g.lineWidth = 5;
   // Rautennetz (Sechseck-Optik genügt aus TV-Entfernung als Raute); zweifarbig: Streifen zu je 4 Maschen
   for (let i = 0; i < NET_CELLS; i++) {
     g.strokeStyle = c2 && i >= NET_CELLS / 2 ? c2 : c1;
@@ -198,7 +199,10 @@ function buildGoal(side: 0 | 1, net: THREE.Texture): THREE.Group {
   const depthTop = 1.6, depthBottom = 2.2;
   const mk = (repeatU: number, repeatV: number) => {
     const t = net.clone(); t.needsUpdate = true; t.repeat.set(repeatU / NET_CELLS, repeatV);
-    return new THREE.MeshStandardMaterial({ map: t, transparent: true, alphaTest: 0.02, opacity: 0.85, side: THREE.DoubleSide, roughness: 0.9, color: 0xffffff, depthWrite: false });
+    const m = new THREE.MeshStandardMaterial({ map: t, transparent: true, alphaTest: 0.02, opacity: 1, side: THREE.DoubleSide, roughness: 1, color: 0xffffff, emissive: 0xffffff, emissiveIntensity: 0.4, depthWrite: false });
+    m.onBeforeCompile = (sh) => { sh.fragmentShader = sh.fragmentShader.replace('#include <map_fragment>', `#include <map_fragment>\n${NET_FRAG}`); };
+    m.customProgramCacheKey = () => 'fd-net-proc';
+    return m;
   };
   const sq = 0.14; // Maschenweite
   const back = new THREE.BufferGeometry();
@@ -417,8 +421,8 @@ export function buildStadium(scene: THREE.Scene, o: StadiumOptions): Stadium {
     const flag = new THREE.Mesh(flagGeo, flagMat);
     flag.position.copy(toWorld(x, y, 1.35)).add(new THREE.Vector3(0.2, 0, 0)); group.add(flag);
   }
-  // Tore (Netz einfarbig oder zweifarbig gestreift)
-  const net = tex(netTexture(d.net, d.net2));
+  // Tore: Netz immer weiß (Designfarben für das Netz werden im Spiel nicht verwendet)
+  const net = tex(netTexture('#ffffff', null));
   const procGoals = [buildGoal(0, net), buildGoal(1, net)];
   group.add(...procGoals);
 
@@ -477,8 +481,10 @@ export function buildStadium(scene: THREE.Scene, o: StadiumOptions): Stadium {
   }
   const mainFrontZ = PW / 2 + 9 - 0.5;
   // Umgebung unterhalb der Ränge
-  const ext = Math.max(70, layout.depth * 2 + 30);
-  const apron = new THREE.Mesh(new THREE.PlaneGeometry(PL + ext, PW + ext), new THREE.MeshStandardMaterial({ color: 0x3a4044, roughness: 1 }));
+  // kleines Stadion: nur ein schmaler Streifen (Schotter/abgetretener Rasen), sonst Betonsockel unter den Rängen
+  const small = type.band === 'klein';
+  const ext = small ? layout.depth * 2 + 20 : Math.max(70, layout.depth * 2 + 30);
+  const apron = new THREE.Mesh(new THREE.PlaneGeometry(PL + ext, PW + ext), new THREE.MeshStandardMaterial({ color: small ? 0x5d634c : 0x3a4044, roughness: 1 }));
   apron.rotation.x = -Math.PI / 2; apron.position.y = -0.02; group.add(apron);
 
   // Licht: Himmel/Boden, Hauptlicht mit Schatten, leichtes Gegenlicht. Die Sonne steht schräg hinter der
@@ -498,10 +504,14 @@ export function buildStadium(scene: THREE.Scene, o: StadiumOptions): Stadium {
   const fillLight = new THREE.DirectionalLight(0xbfd2ff, 0.45);
   fillLight.position.set(50, 40, -40);
   group.add(fillLight);
+  // Umgebung außerhalb des Stadions (Himmel mit Sonne in Richtung des Hauptlichts, Gelände, Bäume, Straßen,
+  // Parkplätze, Laternen, Häuser bzw. Skyline je Stadiongröße)
+  const sur = buildSurroundings({ band: type.band, seed: type.id, weather: o.weather, halfX: (PL + ext) / 2, halfZ: (PW + ext) / 2, sunDir: sun.position.clone().normalize() });
+  group.add(sur.group);
   scene.add(group);
-  scene.background = new THREE.Color(o.weather === 'fog' ? 0x8c949a : o.weather === 'sunny' ? 0x88b4e0 : 0x6f8396);
-  // leichte Luftperspektive: entfernte Tribünen minimal dunstig (Tiefe), Spielfeld unverändert
-  scene.fog = o.weather === 'fog' ? new THREE.Fog(0x8c949a, 40, 160) : new THREE.Fog((scene.background as THREE.Color).getHex(), 150, 520);
+  scene.background = sur.horizon.clone();
+  // leichte Luftperspektive: entfernte Tribünen minimal dunstig (Tiefe), Spielfeld unverändert; Nebel = Horizont
+  scene.fog = o.weather === 'fog' ? new THREE.Fog(0x8c949a, 40, 160) : new THREE.Fog(sur.horizon.getHex(), 190, 680);
 
   let goals: KitGoal[] | null = null;
   let arch: Architecture | null = null;
@@ -515,7 +525,7 @@ export function buildStadium(scene: THREE.Scene, o: StadiumOptions): Stadium {
       if (kit && !goals) {
         // Tore aus Blender (runde Pfosten, Netzbügel, weißes Netz mit Detailstufen und Netzbewegung)
         for (const g of procGoals) group.remove(g);
-        const nt = tex(kitNetTexture(d.net, d.net2));
+        const nt = tex(kitNetTexture('#ffffff', null));
         goals = [buildKitGoal(kit, 0, nt), buildKitGoal(kit, 1, nt)];
         for (const g of goals) group.add(g.group);
         arch = buildArchitecture(kit, { layout, type, roofed, cladding: type.cladding, accent: d.accent });

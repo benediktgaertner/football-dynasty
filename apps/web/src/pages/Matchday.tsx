@@ -121,6 +121,10 @@ export function Matchday() {
   }, [allDone, worldId, load]);
 
 
+  // Eigenes Spiel läuft gleich an: 3D-Dateien schon jetzt laden (Einstieg ohne Wartezeit, auch bei leerem Cache)
+  const liveMine = !!state?.slot && state.slot.state === 'live' && state.fixtures.some((f) => f.mine && (f.status === 'scheduled' || f.status === 'live'));
+  useEffect(() => { if (liveMine) void import('../match3d/preload').then((m) => m.preload3d()); }, [liveMine]);
+
   const act = (key: string, fn: () => Promise<unknown>) => void (async () => {
     setBusy(key); setError(null);
     try { await fn(); await reload(); } catch (e) { setError((e as Error).message); } finally { setBusy(null); }
@@ -201,6 +205,7 @@ export function Matchday() {
                         <Button busy={busy === 'live' + f.id} disabled={issues.length > 0} title={issues.length > 0 ? 'Startelf enthält nicht einsatzberechtigte Spieler' : undefined} onClick={() => {
                           // Ton im Klick freischalten (Autoplay-Regeln): Hymne und Stadionton laufen ab dem Einstieg, sofern nicht stummgeschaltet
                           if (prefs.sound) void stadiumSound.unlock();
+                          void import('../match3d/preload').then((m) => m.preload3d());
                           act('live' + f.id, async () => { await seasonApi.decide(f.id, 'live'); navigate(`/w/${worldId}/match/${f.id}`); });
                         }}>Spiel starten</Button>
                         {f.status === 'scheduled' && <Button variant="secondary" busy={busy === 'skip' + f.id} onClick={() => act('skip' + f.id, async () => { await seasonApi.decide(f.id, 'skip'); await seasonApi.simulate(worldId); })}>Überspringen</Button>}

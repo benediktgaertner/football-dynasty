@@ -2,6 +2,7 @@
  * Lädt die in Blender erzeugten Spielerteile (players.glb/json), den Gesichtsatlas und die Bewegungen.
  * Alles wird einmal geladen und zwischen 3D-Ansichten geteilt.
  */
+import { modelUrl } from './modelUrl';
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 
@@ -54,11 +55,11 @@ export function loadAssets(base = '/models/'): Promise<Assets> {
   cache = (async () => {
     const loader = new GLTFLoader();
     const [meta, gltf, face, anims, clipMetaList] = await Promise.all([
-      fetch(base + 'players.json').then((r) => r.json() as Promise<PlayersMeta>),
-      loader.loadAsync(base + 'players.glb'),
-      new THREE.TextureLoader().loadAsync(base + 'faces.png'),
-      loader.loadAsync(base + 'anims.glb').catch(() => null),
-      fetch(base + 'clips.json').then((r) => (r.ok ? (r.json() as Promise<ClipMeta[]>) : [])).catch(() => [] as ClipMeta[]),
+      fetch(modelUrl(base, 'players.json')).then((r) => r.json() as Promise<PlayersMeta>),
+      loader.loadAsync(modelUrl(base, 'players.glb')),
+      new THREE.TextureLoader().loadAsync(modelUrl(base, 'faces.png')),
+      loader.loadAsync(modelUrl(base, 'anims.glb')).catch(() => null),
+      fetch(modelUrl(base, 'clips.json')).then((r) => (r.ok ? (r.json() as Promise<ClipMeta[]>) : [])).catch(() => [] as ClipMeta[]),
     ]);
     face.flipY = false;
     face.colorSpace = THREE.NoColorSpace;

@@ -584,7 +584,8 @@ export class MatchSound {
    * Die Torhymne des Vereins setzt direkt ein. Alles endet mit dem Wiederanstoß (≈ 4–5 s später).
    */
   private goal(side: 'home' | 'away') {
-    mixer.net(false);
+    // 3D-Ansicht: das Netzgeräusch kommt beim sichtbaren Netzkontakt (netContact), nicht beim Tor-Ereignis
+    if (!this.netFromView) mixer.net(false);
     // Tore: laufende Gesänge werden innerhalb ≈ 0,6 s deutlich leiser (Ducking), der Torjubel liegt darüber; nach der
     // Torunterbrechung (≈ 4,5 s) kehren sie über ≈ 2,5 s zum normalen Pegel zurück. Ein Gesang des Torschützen-Lagers
     // läuft dabei bis zu seinem natürlichen Ende weiter; das Lager des Gegentors verstummt (weiches Ausblenden über 2,2 s).
@@ -643,6 +644,10 @@ export class MatchSound {
   }
 
   private lastWhistleEvent = 0;
+  /** true, solange die 3D-Ansicht den Netzkontakt selbst meldet (dann kein Netzgeräusch beim Tor-Ereignis) */
+  netFromView = false;
+  /** Ball berührt sichtbar das Netz: kurzes, dezentes Netzgeräusch, Stärke 0…1 aus dem Schusstempo */
+  netContact(strength: number) { if (this.started && !this.finished) mixer.net(false, strength); }
   /** Ballkontakt (Pass/Schuss) – aus der sichtbaren Ballart */
   kick(kind: 'pass' | 'shot') { if (this.started && !this.finished) mixer.kick(kind); }
   /** Ball verlässt das Spielfeld: dezenter Pfiff, aber nicht direkt nach Tor/Fehlschuss (dort pfeift es bereits) */

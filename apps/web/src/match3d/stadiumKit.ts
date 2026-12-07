@@ -7,6 +7,7 @@
  * Lokale Bauteil-Achsen (nach glTF-Export): +y oben, +z = Vorderseite (zum Spielfeld bzw. nach außen bei Fassaden),
  * +x entlang (Fachwerk, Leisten, Fassadenfelder).
  */
+import { modelUrl } from './modelUrl';
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import type { StadiumType } from './stadiumTypes';
@@ -24,7 +25,7 @@ let cache: Promise<Kit> | null = null;
 export function loadKit(base = '/models/'): Promise<Kit> {
   if (cache) return cache;
   const loader = new GLTFLoader();
-  cache = Promise.all([loader.loadAsync(base + 'stadium_kit.glb'), loader.loadAsync(base + 'goal.glb')]).then(([k, g]) => {
+  cache = Promise.all([loader.loadAsync(modelUrl(base, 'stadium_kit.glb')), loader.loadAsync(modelUrl(base, 'goal.glb'))]).then(([k, g]) => {
     const parts = new Map<string, Array<{ geometry: THREE.BufferGeometry; material: THREE.Material }>>();
     for (const node of k.scene.children) {
       const list: Array<{ geometry: THREE.BufferGeometry; material: THREE.Material }> = [];
@@ -47,7 +48,7 @@ export function netTexture(c1: string, c2: string | null): THREE.CanvasTexture {
   c.width = 64 * NET_CELLS; c.height = 64;
   const g = c.getContext('2d')!;
   g.clearRect(0, 0, c.width, 64);
-  g.lineWidth = 4;
+  g.lineWidth = 5;
   g.lineCap = 'round';
   for (let i = 0; i < NET_CELLS; i++) {
     g.strokeStyle = c2 && i >= NET_CELLS / 2 ? c2 : c1;
@@ -86,6 +87,12 @@ const NET_VERT = /* glsl */`
 }
 `;
 
+/**
+ * Aus TV-Entfernung mitteln die Mipmaps die dünnen Maschen zu einem fast durchsichtigen Schleier: Deckkraft dort anheben,
+ * damit Rückwand, Dach und Seiten als weiße Fläche erkennbar bleiben (nah bleiben die Maschen scharf, Lücken durchsichtig)
+ */
+export const NET_FRAG = /* glsl */`diffuseColor.a = min(1.0, diffuseColor.a * 1.8);`;
+
 /** Tor aus goal.glb; side 0 = links (x = 0), 1 = rechts (x = 105) */
 export function buildKitGoal(kit: Kit, side: 0 | 1, net: THREE.Texture): KitGoal {
   const g = new THREE.Group();
@@ -104,12 +111,14 @@ export function buildKitGoal(kit: Kit, side: 0 | 1, net: THREE.Texture): KitGoal
   if (frame) g.add(frame);
   if (sup) g.add(sup);
   const uni = { uHit: { value: new THREE.Vector4(0, -10, 0, -100) }, uHitDir: { value: new THREE.Vector3(-1, 0, 0) }, uTime: { value: 0 }, uAmp: { value: 0 } };
-  const netMat = new THREE.MeshStandardMaterial({ map: net, transparent: true, opacity: 0.92, alphaTest: 0.04, side: THREE.DoubleSide, roughness: 0.9, depthWrite: false });
+  // Netz immer reinweiß: leichtes Eigenleuchten, damit es unabhängig von Licht und Blickwinkel weiß bleibt
+  const netMat = new THREE.MeshStandardMaterial({ map: net, color: 0xffffff, emissive: 0xffffff, emissiveIntensity: 0.4, transparent: true, opacity: 1, alphaTest: 0.02, side: THREE.DoubleSide, roughness: 1, depthWrite: false });
   netMat.onBeforeCompile = (sh) => {
     Object.assign(sh.uniforms, uni);
     sh.vertexShader = sh.vertexShader.replace('#include <common>', `#include <common>\n${NET_VERT_HEAD}`).replace('#include <begin_vertex>', `#include <begin_vertex>\n${NET_VERT}`);
+    sh.fragmentShader = sh.fragmentShader.replace('#include <map_fragment>', `#include <map_fragment>\n${NET_FRAG}`);
   };
-  netMat.customProgramCacheKey = () => 'fd-net-v2';
+  netMat.customProgramCacheKey = () => 'fd-net-v3';
   for (const n of ['Net_Roof', 'Net_Back', 'Net_SideL', 'Net_SideR']) {
     const m = kit.goal.get(n);
     if (!m) continue;

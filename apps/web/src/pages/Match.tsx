@@ -402,28 +402,30 @@ export function WalkoutOverlay({ state, voted, onSkip, sound }: { state: MatchSt
   const total = state.walkoutStartedAt && state.walkoutEndsAt ? state.walkoutEndsAt - state.walkoutStartedAt : 0;
   const progress = total > 0 ? Math.min(1, Math.max(0, (Date.now() - state.walkoutStartedAt!) / total)) : 0;
   return (
-    <>
-    {/* Hymne: ausschließlich akustisch – keine Titel-, Dateinamen- oder Textanzeige */}
-    <div className="pointer-events-none absolute inset-x-0 bottom-0 flex flex-col items-center gap-2 p-3">
-      <div className="pointer-events-auto flex flex-wrap items-center justify-center gap-2 rounded-xl bg-ink/80 px-3 py-2 text-sm shadow-xl">
+    // Kompakte Leiste in der Ecke: der 3D-Einlauf (Totale, Tunnel, Aufstellung) bleibt frei sichtbar.
+    // Hymne: ausschließlich akustisch – keine Titel-, Dateinamen- oder Textanzeige
+    <div className="pointer-events-none absolute bottom-3 right-3 flex flex-col items-end gap-1.5" data-progress={progress.toFixed(3)}>
+      <div className="pointer-events-auto flex flex-wrap items-center justify-end gap-1.5 rounded-full bg-ink/70 px-2 py-1 text-sm shadow-lg backdrop-blur-sm"
+        title="Der Anpfiff erfolgt für alle gleichzeitig – im Multiplayer wird nur übersprungen, wenn alle Manager zustimmen.">
         {/* feste Breite, Ziffern gleich breit: der Knopf daneben springt nicht, wenn der Countdown kürzer wird */}
-        <span data-testid="walkout-countdown" className="display inline-block min-w-[10.5rem] text-center text-lg font-bold uppercase tabular-nums">Anpfiff in {mmss}</span>
+        <span data-testid="walkout-countdown" className="display inline-block min-w-[7.5rem] px-1 text-center text-base font-bold uppercase tabular-nums">Anpfiff {mmss}</span>
         {manager && !voted && (
-          <Button className="min-h-12 !px-5 !text-base" onClick={onSkip} data-testid="skip-walkout">⏭ Einlauf &amp; Hymne überspringen</Button>
+          <button type="button" onClick={onSkip} data-testid="skip-walkout" className="min-h-10 rounded-full bg-gold px-3 text-sm font-bold text-ink">⏭ Überspringen</button>
         )}
         {manager && voted && others.length > 0 && (
-          <span data-testid="skip-waiting" className="rounded-lg bg-gold/15 px-3 py-2 font-semibold text-gold">Warte auf {others.map(otherName).join(', ')} ({votes.length}/{needed.length})</span>
+          <span data-testid="skip-waiting" className="rounded-full bg-gold/15 px-3 py-1.5 font-semibold text-gold">Warte auf {others.map(otherName).join(', ')} ({votes.length}/{needed.length})</span>
         )}
-        {!manager && votes.length > 0 && <span className="text-cream-dim">Überspringen: {votes.length}/{needed.length} Manager</span>}
-        <Button variant="ghost" className="min-h-10 !px-3 !text-sm" onClick={() => void (sound.on ? sound.mute() : sound.unlock())}>{sound.on ? '🔊 Ton aus' : '🔈 Ton an'}</Button>
-        {manager && (
-          <label className="flex items-center gap-1.5 text-cream-dim"><input type="checkbox" checked={always} className="h-4 w-4 accent-[var(--fd-accent)]"
-            onChange={(e) => { prefs.alwaysSkip = e.target.checked; setAlways(e.target.checked); if (e.target.checked && !voted) onSkip(); }} />Einlauf immer überspringen</label>
-        )}
+        {!manager && votes.length > 0 && <span className="px-1 text-cream-dim">Überspringen: {votes.length}/{needed.length}</span>}
+        <button type="button" aria-label={sound.on ? 'Ton aus' : 'Ton an'} onClick={() => void (sound.on ? sound.mute() : sound.unlock())}
+          className="min-h-10 min-w-10 rounded-full px-2 text-base text-cream hover:bg-olive-800">{sound.on ? '🔊' : '🔈'}</button>
       </div>
-      <p className="text-xs text-cream-dim">Der Anpfiff erfolgt für alle gleichzeitig – im Multiplayer wird nur übersprungen, wenn alle Manager zustimmen.</p>
+      {manager && (
+        <label className="pointer-events-auto flex items-center gap-1.5 rounded-full bg-ink/60 px-2.5 py-1 text-xs text-cream-dim">
+          <input type="checkbox" checked={always} className="h-4 w-4 accent-[var(--fd-accent)]"
+            onChange={(e) => { prefs.alwaysSkip = e.target.checked; setAlways(e.target.checked); if (e.target.checked && !voted) onSkip(); }} />Einlauf immer überspringen
+        </label>
+      )}
     </div>
-    </>
   );
 }
 
