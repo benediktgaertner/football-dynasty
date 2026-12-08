@@ -324,6 +324,7 @@ export class Director {
     const end = f ? f.to : null;
     let clip: string | null = null;
     let yaw = faceBall;
+    let openRecv = false;
     const high = f ? f.h > 1.4 && (f.kind === 'cross' || f.kind === 'lofted' || f.kind === 'set_piece') : false;
     switch (t.kind) {
       case 'save': case 'parry': case 'catch': {
@@ -336,11 +337,15 @@ export class Director {
         break;
       }
       case 'block': clip = 'Center_Block'; break;
-      case 'tackle': {
+      // Grätschblock im letzten Moment: wirft sich dem Schuss entgegen (Blick zum Schützen)
+      case 'slide_block': clip = this.mirror('Soccer_Tackle', c.foot, 'R'); break;
+      // Ballgewinn im Stand (Fuß dazwischen, Körper zwischen Gegner und Ball); Grätsche nur, wenn der Server sie meldet
+      // (freier Ball nach zu weiter Mitnahme)
+      case 'tackle': case 'slide': {
         const victim = this.tl.frameAt(t.tick - 1)?.s.carrier;
         const vp = victim ? this.predictPos(victim, t.tick) : null;
         if (vp) yaw = yawTo(vp[0] - p[0], vp[1] - p[1]);
-        clip = speed > 3 && h % 10 < 3 ? this.mirror('Soccer_Tackle', c.foot, 'R') : this.mirror('Soccer_Tackle_1', c.foot === 'R' ? 'L' : 'R', 'L');
+        clip = t.kind === 'slide' ? this.mirror('Soccer_Tackle', c.foot, 'R') : this.mirror('Soccer_Tackle_1', c.foot === 'R' ? 'L' : 'R', 'L');
         break;
       }
       case 'intercept':
@@ -353,7 +358,14 @@ export class Director {
         if (high && !c.keeper) clip = h % 2 ? 'Receive' : 'Receive_M';
         else if (c.keeper && f && (f.kind === 'shot' || high)) clip = 'Goalkeeper_Catch';
         else if (speed > 3.6) clip = null; // Mitnahme im Lauf: kein eigener Clip, Ball springt in den Laufweg
-        else if (f) clip = this.mirror('Receive_Soccerball', c.foot, 'R');
+        else if (f) {
+          clip = this.mirror('Receive_Soccerball', c.foot, 'R');
+          // Körperausrichtung: mit Raum vor sich öffnet der Empfänger vor dem Kontakt die Hüfte zur Richtung, in die er den Ball
+          // mitnimmt (offene Stellung, erster Kontakt in den Lauf); mit Gegner im Rücken oder einem Ball in den Rücken bleibt er
+          // zum Ball gedreht, bremst ab und schirmt bzw. legt ab
+          const open = this.openYaw(c, t.tick, p, v, faceBall);
+          if (open !== null) { yaw = open; openRecv = true; }
+        }
         break;
       }
       default: clip = null;
@@ -373,8 +385,36 @@ export class Director {
       return;
     }
     const s = this.schedule(c, key, clip, t.tick, yaw, t.kind, f?.id ?? null);
+    // Offene Annahme: nach dem ersten Kontakt gleich in den Lauf übergehen (Fortbewegung in Blickrichtung übernimmt)
+    if (s && openRecv) s.exitT = s.info.contactT + 0.3;
     if (s && ballPt && this.reachTo(c, ballPt, t.tick, [s.contact[0], s.contact[1]])) { s.contact[0] = ballPt[0]; s.contact[1] = ballPt[1]; }
     if (s && f) this.byFlightEnd.set(f.id, { s, known: this.lastPlanT });
+  }
+
+  /**
+   * Blickrichtung bei offener Ballannahme oder null (geschlossen: zum Ball gedreht). Offen, wenn der Empfänger danach in eine
+   * andere Richtung weiterläuft (Serverweg nach dem Kontakt), kein Gegner dicht hinter ihm steht und der Ball nicht in seinen
+   * Rücken kommt. Die Hüfte dreht dann etwa zwei Drittel von der Ballrichtung zur neuen Laufrichtung (höchstens 80°).
+   */
+  private openYaw(c: PlayerCtl, tick: number, p: [number, number], v: [number, number], faceBall: number): number | null {
+    const q = this.tl.playerPos(c.id, tick + 6, [0, 0]);
+    let dx = 0, dy = 0;
+    if (q) { dx = q[0] - p[0]; dy = q[1] - p[1]; }
+    if (Math.hypot(dx, dy) < 0.8) { dx = v[0]; dy = v[1]; }
+    if (Math.hypot(dx, dy) < 0.5) return null;
+    const runYaw = yawTo(dx, dy);
+    const turn = ang(runYaw - faceBall);
+    // Ball in den Rücken (Laufrichtung fast entgegen der Ballrichtung): abbremsen statt aufdrehen
+    if (Math.abs(turn) < 0.35 || Math.abs(turn) > 2.6) return null;
+    // Gegner dicht hinter dem Empfänger (von der Ballseite abgewandt): abschirmen
+    for (const o of this.players.values()) {
+      if (o.side === c.side || o.id === REF_ID || !o.visible) continue;
+      const op = this.tl.playerPos(o.id, tick, [0, 0]);
+      if (!op) continue;
+      const ox = op[0] - p[0], oy = op[1] - p[1], d = Math.hypot(ox, oy);
+      if (d < 2.5 && (ox * Math.sin(faceBall) + oy * Math.cos(faceBall)) / Math.max(d, 0.01) < 0.2) return null;
+    }
+    return ang(faceBall + Math.sign(turn) * Math.min(1.4, Math.abs(turn) * 0.65));
   }
 
   /** Letzter Schritt zum Ball: Fußpunkt `foot` → Ball `to` (bis 2,5 m; Einblendung ≈ 3,5 m/s) */
@@ -515,7 +555,9 @@ export class Director {
       const p = ip ? c.pos : isRef ? this.refPos(T, fr, c.pos) : this.tl.playerPos(c.id, T, c.pos);
       if (ip) { c.pos[0] = ip.x; c.pos[1] = ip.y; }
       c.visible = ip ? ip.visible : !!p;
-      if (!p) continue;
+      // Nicht (mehr) auf dem Platz (Platzverweis, ausgewechselt): Modell samt Schatten sofort ausblenden, geplante Aktionen
+      // verwerfen – sonst bliebe die letzte Pose eingefroren stehen
+      if (!p) { c.inst.root.visible = false; c.scheduled.length = 0; c.active = null; c.activeW = 0; continue; }
       if (ip) {
         c.vel[0] = ip.vx; c.vel[1] = ip.vy; c.catchUp = null; c.reach.length = 0; c.scheduled.length = 0;
         if (isRef) { this.refS.p[0] = ip.x; this.refS.p[1] = ip.y; this.refS.v[0] = ip.vx; this.refS.v[1] = ip.vy; this.refS.T = T; }

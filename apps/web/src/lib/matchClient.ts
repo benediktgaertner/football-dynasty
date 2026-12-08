@@ -18,7 +18,7 @@ export interface Snapshot {
   /** Sichtbarer Neustart bis zur Ausführung (Anstoß, Abstoß, Einwurf; neuere Server): Ausführender und Ort in Platzmetern */
   restart?: { kind: 'kickoff' | 'goal_kick' | 'throw_in'; side: Side; taker?: string; spot: [number, number] } | null;
 }
-export type TouchKind = 'pass' | 'shot' | 'header' | 'cross' | 'throw' | 'control' | 'tackle' | 'intercept' | 'clear' | 'save' | 'catch' | 'parry' | 'block';
+export type TouchKind = 'pass' | 'shot' | 'header' | 'cross' | 'throw' | 'control' | 'tackle' | 'intercept' | 'clear' | 'save' | 'catch' | 'parry' | 'block' | 'slide' | 'slide_block';
 export type FlightResult = 'ok' | 'lost' | 'offside' | 'goal' | 'save' | 'parry' | 'post' | 'wide' | 'block' | 'clear';
 export interface FlightInfo {
   id: number; t0: number; t1: number; from: [number, number]; to: [number, number]; h: number;

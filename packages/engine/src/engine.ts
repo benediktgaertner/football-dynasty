@@ -73,6 +73,34 @@ const VIS = TICK_SECONDS;
  * Betrifft nur lange flache Pässe (Mitteltempo über ≈ 25 m/s); 32 m/s wurde gemessen und verworfen (weniger Schüsse/Pässe).
  */
 const PASS_V0_MAX = 36;
+/** Torchance eines Abschlusses mit Gegner < 1,5 m bzw. < 3 m (Bedrängnis: weniger Platz zum Platzieren) */
+const SHOT_PRESS_TIGHT = 0.55;
+const SHOT_PRESS_NEAR = 0.75;
+/** Anteil der Tore unter den Schüssen aufs Tor bei bedrängtem Abschluss (Rest: Parade) relativ zum freien Abschluss */
+const KEEPER_RUSHED_TIGHT = 0.8;
+const KEEPER_RUSHED_NEAR = 0.88;
+/** Fehlschuss zur Ecke: Verteidiger bis zu diesem Abstand (m) von der Schussbahn fälscht ab */
+const DEFLECT_W = 4.5;
+/** Anteil der Fehlschüsse, die (mit Verteidiger nahe der Bahn) zur Ecke abgefälscht werden */
+const WIDE_DEFLECT_P = 0.26;
+/** Risikoscheu der Passwahl: Exponent auf die relative Erfolgschance (0 = neutral) */
+const PASS_RISK_EXP = 1.4;
+/** Rückpass trotz sicherer Vorwärtsoption und Zeit am Ball: Abschlag auf den Wert (bei vollem Freiraum) */
+const BACK_PASS_DAMP = 0.5;
+/** Anteil missglückter Pässe, die direkt ins Seitenaus gehen */
+const PASS_OUT_P = 0.06;
+/**
+ * Raumgewinn je Meter (additiver Passwert, mit Zeit am Ball voll, unter Druck halb): Ballbesitz weiter vorn ist mehr wert,
+ * als die reine Torgefahr im Mittelfeld ausdrückt – sonst gewinnt fast immer der sicherste, oft der Rückpass
+ */
+const PROG_VAL = 0.0006;
+/** Andribbeln in freien Raum mit Zeit am Ball: Wertzuschlag */
+const CARRY_CALM = 0.25;
+/** Grundchance, einen Pass unter Bedrängnis (< 2,2 m) zu verspringen */
+const RECV_MISS = 0.10;
+/** Kurzpass-Sicherheit: Zuschlag auf die Erfolgschance bis zu dieser Länge (m) */
+const SHORT_PASS_D = 30;
+const SHORT_PASS_BONUS = 0.12;
 /** Dauer-Faktor für Ballbehandlung, Laufwege und Reaktionen (in Ticks) */
 const TS = 0.8;
 /** Sekunden Fußballzeit → Ticks */
@@ -2007,6 +2035,8 @@ export class MatchEngine {
     if (toU > 65 && !opt.finish) p -= this.crowdAround(t.side, toU, toV, 7) * 0.018 + (toU - 65) * 0.002;
     const prog = toU - c.u;
     if (prog > 12) p -= (prog - 12) * 0.004 * (1.4 - pq);
+    // Kurzes, flaches Zuspiel ohne Bedrängnis (Aufbau, Ballzirkulation): Profis spielen es fast immer sauber
+    if (!opt.through && !opt.lofted && !opt.gk && d < SHORT_PASS_D) p += SHORT_PASS_BONUS * (1 - d / SHORT_PASS_D) * clamp((pressure - 1.5) / 3, 0, 1);
     p -= (t.ti.tempo - 3) * 0.012;
     // Lücken zwischen Gegnern: Pässe durch Spieler hindurch werden abgefangen
     // Verteidiger mit hoher Spielintelligenz lesen den Pass
@@ -2026,7 +2056,7 @@ export class MatchEngine {
     const vision = clamp(gi * 0.65 + (this.skill(c, 'passing') / 99) * 0.35, 0.1, 1.1);
     // Entscheidungsrauschen: Spielintelligenz = bessere Wahl, Mentalität = ruhiger unter Druck
     const sigma = 0.08 + 0.9 * Math.max(0, 1 - gi) ** 1.2 + (pressure < 3 ? 0.35 * Math.max(0, 1 - ment) : 0);
-    type Opt = { kind: string; gain: number; loss: number; run: () => void };
+    type Opt = { kind: string; gain: number; loss: number; run: () => void; prog?: number; pS?: number };
     const opts: Opt[] = [];
     const here = this.threat(c.u, c.v);
     // Körperausrichtung: mit dem Rücken zum Tor sieht der Ballführer Läufe vor sich schlechter, Pässe nach vorn werden
@@ -2065,6 +2095,8 @@ export class MatchEngine {
     // Durchbruch über außen bis in den Strafraum (seitlich vom Tor): flacher Rückpass in die Mitte
     const byline = c.u > L - 17 && Math.abs(c.v - GOAL_V) > 8;
     const focus = ti.attackFocus;
+    // Zeit am Ball (kein Gegner in 2,5 m; ab 6 m volle Ruhe)
+    const calm = clamp((pressure - 2.5) / 3.5, 0, 1);
     for (const m of this.onPitch(t.side)) {
       if (m === c || m.slotPos === 'GK') continue;
       // Läufe erkennt nur, wer das Spiel liest
@@ -2104,8 +2136,10 @@ export class MatchEngine {
       // Aus guter Abschlussposition nur zurückspielen, wenn der Mitspieler deutlich besser steht
       if (inShotZone && back && recvChance < shotValue * 1.6) continue;
       const kind = cutback ? 'cutback' : through ? 'through' : lofted ? 'switch' : 'pass';
+      // Risiko abwägen: unsichere Zuspiele verlieren überproportional an Wert (Profis spielen den sicheren Ball, wenn der
+      // riskante kaum mehr bringt); sichere Pässe bleiben unverändert attraktiv
       opts.push({
-        kind, gain: pS * value * 0.94, loss: (1 - pS) * (here + this.lossCost((c.u + pt.u) / 2)),
+        kind, prog, pS, gain: pS * (value * 0.94 * clamp(pS / 0.88, 0.2, 1.06) ** PASS_RISK_EXP + PROG_VAL * clamp(prog, -12, 25) * (0.5 + 0.5 * calm)), loss: (1 - pS) * (here + this.lossCost((c.u + pt.u) / 2)),
         run: () => {
           if (inShotZone && back) dg.shotZoneBackPasses++;
           if (through) dg.throughBalls++;
@@ -2122,6 +2156,13 @@ export class MatchEngine {
           this.passTo(c, t, m, pressure, cutback ? { finish: true } : pt.running ? { lead: [pt.u, pt.v], through } : { lofted });
         },
       });
+    }
+
+    // Zeit am Ball und eine sichere Anspielstation vor sich (zwischen den Linien, am Flügel): nach vorn spielen statt zurück.
+    // Unter Druck oder bei zugestelltem Weg nach vorn bleibt der Rückpass die vernünftige Lösung.
+    if (calm > 0) {
+      const fwd = opts.some((o) => (o.prog ?? 0) > 4 && (o.pS ?? 0) > 0.72);
+      if (fwd) for (const o of opts) if ((o.prog ?? 0) < -3 && o.kind !== 'cutback') o.gain *= 1 - BACK_PASS_DAMP * calm;
     }
 
     // --- Flanke ------------------------------------------------------------
@@ -2180,7 +2221,9 @@ export class MatchEngine {
       const fOpen = clamp(this.nearestOpponentTo(t.side, fu, fv) - 4, 0, 10);
       const fShot = fu > L - 35 ? this.shotEstimate(c, expectedGoals(fu, fv), dist(fu, fv, GOAL_U, GOAL_V), fOpen, fLane) : expectedGoals(fu, fv) * this.finishing(c, 4) * 0.85;
       const carry = (wall >= 2 ? this.threat(fu, fv) * (1 - Math.min(3, wall - 1) * 0.12) : Math.max(this.threat(fu, fv) * (1 - Math.min(3, block) * 0.12), fShot)) * (0.96 + (this.skill(c, 'pace') - 60) / 600) * (inShotZone ? 0.7 : 1);
-      opts.push({ kind: 'carry', gain: pKeep * carry * dribbleMod * (c.instr.has('run_into_space') ? 1.15 : 1), loss: (1 - pKeep) * (here + this.lossCost(c.u)), run: () => { this.holdTicks = Math.round(6 * TS); this.dribble(c, pressure); } });
+      // Freier Raum vor sich und Zeit am Ball: andribbeln statt zurückspielen
+      const space = clamp((fOpen - 4) / 6, 0, 1) * calm;
+      opts.push({ kind: 'carry', gain: pKeep * carry * dribbleMod * (c.instr.has('run_into_space') ? 1.15 : 1) * (1 + CARRY_CALM * space), loss: (1 - pKeep) * (here + this.lossCost(c.u)), run: () => { this.holdTicks = Math.round(6 * TS); this.dribble(c, pressure); } });
     } else if (near === 1 && op && op.beatenUntil < this.tick && c.u > 40) {
       const att = this.skill(c, 'dribbling') * 0.65 + this.skill(c, 'pace') * 0.25 + this.skill(c, 'physical') * 0.1;
       const def = this.skill(op, 'defending') * 0.65 + this.skill(op, 'pace') * 0.25 + this.skill(op, 'gameIntelligence') * 0.1;
@@ -2201,7 +2244,9 @@ export class MatchEngine {
           return;
         }
         op.stats.tacklesWon++;
-        this.giveBall(op, Math.round(6 * TS));
+        // Zu weite Mitnahme: der Ball springt kurz frei, der Verteidiger grätscht ihn weg; sonst Ballgewinn im Stand
+        const heavy = this.rng.next() < 0.3 * (1.2 - this.skill(c, 'dribbling') / 99);
+        this.giveBall(op, Math.round(6 * TS), false, heavy ? 'slide' : 'tackle');
       } });
     }
 
@@ -2393,7 +2438,7 @@ export class MatchEngine {
       // Ballannahme unter Druck: Dribbling (Ballkontrolle) und Mentalität
       const rp = this.nearestOpponent(recv);
       if (!opt.finish && rp.op && rp.d < 2.2) {
-        const miss = (0.16 * (1 - this.skill(recv, 'dribbling') / 99) + (opt.lofted ? 0.05 : 0)) * (1.3 - this.skill(recv, 'mentality') / 99 * 0.6) * clamp(Math.exp((this.skill(rp.op, 'defending') - this.skill(recv, 'dribbling')) / 22), 0.4, 2.5);
+        const miss = (RECV_MISS * (1 - this.skill(recv, 'dribbling') / 99) + (opt.lofted ? 0.05 : 0)) * (1.3 - this.skill(recv, 'mentality') / 99 * 0.6) * clamp(Math.exp((this.skill(rp.op, 'defending') - this.skill(recv, 'dribbling')) / 22), 0.4, 2.5);
         if (this.rng.next() < miss) { rp.op.stats.interceptions++; this.giveBall(rp.op, Math.round(4 * TS), false, 'intercept'); return; }
       }
       if (!opt.lead) this.receiveFacing(recv, fromU, fromV);
@@ -2422,7 +2467,7 @@ export class MatchEngine {
     }
     if (this.wallPass?.receiver === recv) this.wallPass = null;
     // Fehlpass ins Seitenaus: Ball läuft am Empfänger vorbei über die nächste Seitenlinie
-    if (toV < 2 || toV > W - 2 || this.rng.next() < 0.12) {
+    if (toV < 2 || toV > W - 2 || this.rng.next() < PASS_OUT_P) {
       const xu = clamp(toU + (toU - fromU) * 0.15, 3, L - 3), xv = toV < W / 2 ? -0.3 : W + 0.3;
       const dx = Math.max(0.5, dist(fromU, fromV, xu, xv));
       const tx = Math.max(3, Math.round(dx / (ballSpeed * VIS)));
@@ -2470,7 +2515,10 @@ export class MatchEngine {
       return;
     }
     // nie schneller als ein scharfer Pass (zu hart gespielt heißt: rollt weiter, nicht: fliegt schneller als möglich)
-    this.rollOn(t.side, null, () => {}, eu, ev, Math.min(PASS_V0_MAX * VIS, roll.v0 * over), roll.a, 'opp', { by: c, kind: opt.gk === 'throw' ? 'throw' : 'pass', target: recv });
+    // Der Empfänger liest den verunglückten Ball und setzt sofort nach (kleiner Vorsprung wie beim vorgesehenen Läufer):
+    // Bälle, die er mit wenigen Schritten erreicht, gehen nicht mehr an den Gegner
+    const chase = recv.onPitch ? recv : null;
+    this.rollOn(t.side, chase, () => { if (chase) this.giveBall(chase, this.holdFor(t)); }, eu, ev, Math.min(PASS_V0_MAX * VIS, roll.v0 * over), roll.a, 'opp', { by: c, kind: opt.gk === 'throw' ? 'throw' : 'pass', target: recv });
   }
 
   /** Ticks, bis p den Punkt (u, v) (Rahmen `side`) bis auf Reichweite erreicht (mit Reaktion und Antritt) */
@@ -2810,7 +2858,7 @@ export class MatchEngine {
     // weniger (shotDensity). Direkte Freistöße und Elfmeter haben ihren eigenen Wert (keine Verdichtung).
     const shotDist = dist(c.u, c.v, GOAL_U, GOAL_V);
     const dens = setPiece ? 1 : shotDensity(shotDist);
-    let xg = xgBase * dens * (pressure < 1.5 ? 0.65 : pressure < 3 ? 0.85 : 1);
+    let xg = xgBase * dens * (pressure < 1.5 ? SHOT_PRESS_TIGHT : pressure < 3 ? SHOT_PRESS_NEAR : 1);
     const shotSkill = header ? this.skill(c, 'heading') : setPiece === 'free_kick' ? this.skill(c, 'freeKicks') : setPiece === 'penalty' ? this.skill(c, 'penalties') : this.skill(c, 'shooting');
     xg = clamp(xg, 0.005, 0.95);
     t.stats.shots++; c.stats.shots++;
@@ -2831,8 +2879,11 @@ export class MatchEngine {
           this.carrier = null;
           const ticks = Math.max(2, Math.round(dist(fromU, fromV, bu, bv) / (power * VIS)));
           this.launch({ fromU, fromV, toU: bu, toV: bv, ticks, total: ticks, height: 0.4, kind: 'shot', resolve: () => {
-            this.touch(bl, 'block');
-            if (this.rng.next() < 0.35) { this.corner(t); return; }
+            // Grätschblock im letzten Moment, wenn der Verteidiger sich erst in den Schussweg werfen muss; sonst Block im Stand
+            const bk: TouchKind = dist(fromU, fromV, bu, bv) > 3 ? 'slide_block' : 'block';
+            this.touch(bl, bk);
+            // abgefälscht ins Toraus: der Ball fliegt sichtbar über die Linie, erst dann Ecke
+            if (this.rng.next() < 0.35) { this.deflectOut(t, bl, bu, bv, bk, false); return; }
             bl.stats.interceptions++; this.giveBall(bl, Math.round(3 * TS));
           } }, c, { kick: header ? 'header' : 'shot', target: bl, result: 'block' });
           return;
@@ -2862,7 +2913,10 @@ export class MatchEngine {
     // Auch klare Chancen pariert der Torwart in mindestens einem Viertel der Fälle, wenn sie aufs Tor kommen (statt fast
     // immer daneben oder drin): Torwahrscheinlichkeit bleibt, das Verhältnis Fehlschuss/Parade verschiebt sich
     const pOnTarget = clamp(Math.max(pGoal / 0.74, 0.12 + precision * 0.33 + xg * 0.45 - (pressure < 1.5 ? 0.06 : 0)), 0.1, 0.97);
-    const pGoalGivenOn = clamp(pGoal / pOnTarget, 0.01, 0.99);
+    // Bedrängter Abschluss: kaum Zeit zum Platzieren, der Ball kommt eher in Reichweite des Torwarts (mehr Paraden statt
+    // Tore; die Zahl der Schüsse aufs Tor bleibt). Freie Abschlüsse unverändert.
+    const rushed = setPiece ? 1 : pressure < 1.5 ? KEEPER_RUSHED_TIGHT : pressure < 3 ? KEEPER_RUSHED_NEAR : 1;
+    const pGoalGivenOn = clamp((pGoal * rushed) / pOnTarget, 0.01, 0.99);
     const r = this.rng.next();
     const onTarget = r < pOnTarget;
     const assist = this.lastPasser && this.tick - this.lastPasser.tick < sec(10) && this.lastPasser.id !== c.input.id ? this.lastPasser.id : null;
@@ -2897,18 +2951,42 @@ export class MatchEngine {
         t.stats.shotsOnTarget++; c.stats.shotsOnTarget++;
         if (gk) gk.stats.saves++;
         this.log({ type: 'save', side: t.side, playerId: c.input.id, otherId: gk?.input.id, xg: round2(xg), text: `${name} schießt – ${gk?.input.name ?? 'Abwehr'} pariert!` });
-        if (gk && saveKind === 'corner') { this.touch(gk, 'parry'); this.corner(t); return; }
+        // Parade ins Toraus: Hand am Ball, der Ball fliegt sichtbar neben/über das Tor, erst dann Ecke
+        if (gk && saveKind === 'corner') { this.touch(gk, 'parry'); this.deflectOut(t, gk, tu, tv, 'parry', h > 1.6); return; }
         // Abpraller ins Feld: Kampf um den zweiten Ball
         if (gk && saveKind === 'loose') { this.touch(gk, 'parry'); this.parryLoose(gk, t, dt, tu, tv); return; }
         if (gk) { this.touch(gk, 'save'); this.giveBall(gk, sec(STOP.keeperHold)); return; }
         this.stoppage(sec(2), () => this.kickoff(dt.side));
         return;
       }
-      if (wood) this.log({ type: 'woodwork', side: t.side, playerId: c.input.id, xg: round2(xg), text: `${name} trifft nur Aluminium!` });
-      else this.log({ type: xg > 0.18 ? 'chance' : 'miss', side: t.side, playerId: c.input.id, xg: round2(xg), text: xg > 0.18 ? `Große Chance! ${name} vergibt.` : `${name} schießt vorbei.` });
-      if (r3 < 0.18) { this.corner(t); return; }
+      if (wood) {
+        this.log({ type: 'woodwork', side: t.side, playerId: c.input.id, xg: round2(xg), text: `${name} trifft nur Aluminium!` });
+        // Abpraller vom Pfosten/von der Latte wird ausgespielt: zurück ins Feld (zweiter Ball) oder ins Toraus –
+        // dort hat zuletzt der Schütze berührt ⇒ Abstoß
+        if (r3 < 0.6) { this.parryLoose(null, t, dt, tu, tv); return; }
+        this.goalKick(dt.side);
+        return;
+      }
+      this.log({ type: xg > 0.18 ? 'chance' : 'miss', side: t.side, playerId: c.input.id, xg: round2(xg), text: xg > 0.18 ? `Große Chance! ${name} vergibt.` : `${name} schießt vorbei.` });
       this.goalKick(dt.side);
     };
+    // Fehlschuss, den ein Verteidiger ins Toraus abfälscht (Ecke): der Ball fliegt zu ihm, prallt sichtbar ab und geht über
+    // die Linie – ohne Verteidiger nahe der Schussbahn bleibt es ein Abstoß
+    if (!goal && !onTarget && !wood && r3 < WIDE_DEFLECT_P) {
+      const defl = this.laneBlockers(t.side, c.u, c.v, GOAL_U, GOAL_V, DEFLECT_W)[0] ?? null;
+      if (defl) {
+        const [du0, dv0] = this.posIn(defl, t.side);
+        this.log({ type: xg > 0.18 ? 'chance' : 'miss', side: t.side, playerId: c.input.id, otherId: defl.input.id, xg: round2(xg), text: `${name} zieht ab – abgefälscht!` });
+        const dd = dist(c.u, c.v, du0, dv0);
+        const dk = Math.max(2, Math.round(dd / (power * VIS)));
+        this.carrier = null;
+        this.launch({ fromU: c.u, fromV: c.v, toU: du0, toV: dv0, ticks: dk, total: dk, height: 0.5, kind: 'shot', resolve: () => {
+          this.touch(defl, 'block');
+          this.deflectOut(t, defl, du0, dv0, 'block', false);
+        } }, c, { kick: header ? 'header' : 'shot', target: defl, result: 'block' });
+        return;
+      }
+    }
     const d = dist(c.u, c.v, tu, tv);
     const ticks = Math.max(2, Math.round(d / (power * VIS)));
     this.carrier = null;
@@ -2920,7 +2998,21 @@ export class MatchEngine {
    * Parade ins Feld: der Torwart kann den Ball nicht festhalten, er springt seitlich vor das Tor.
    * Wer zuerst am Ball ist (Laufweg, Tempo, Antizipation), entscheidet: Nachschuss oder Klärung.
    */
-  private parryLoose(gk: LivePlayer, t: TeamState, dt: TeamState, fromU: number, fromV: number): void {
+  /**
+   * Abgewehrter oder abgefälschter Ball fliegt sichtbar neben (hoch: auch über) das Tor ins Toraus; die Ecke wird erst
+   * gegeben, wenn er über der Linie ist (vorher keine Eckenvorbereitung in der Darstellung).
+   */
+  private deflectOut(t: TeamState, by: LivePlayer, fromU: number, fromV: number, kick: TouchKind, high: boolean): void {
+    const sideV = fromV >= GOAL_V ? 1 : -1;
+    const over = high && this.rng.next() < 0.5;
+    const tv = over ? clamp(fromV + this.rng.normal(0, 1), GOAL_V - 3, GOAL_V + 3) : clamp(GOAL_V + sideV * (4.5 + this.rng.next() * 5), 1, W - 1);
+    const tu = L + 1.2;
+    const ticks = Math.max(3, Math.round(dist(fromU, fromV, tu, tv) / (11 * VIS)));
+    this.carrier = null;
+    this.launch({ fromU, fromV, toU: tu, toV: tv, ticks, total: ticks, height: over ? 2.9 : 1.1, kind: 'ground', resolve: () => this.corner(t) }, by, { kick, result: 'wide' });
+  }
+
+  private parryLoose(gk: LivePlayer | null, t: TeamState, dt: TeamState, fromU: number, fromV: number): void {
     const sideV = fromV >= GOAL_V ? 1 : -1;
     const su = L - 5 - this.rng.next() * 6;
     const sv = clamp(GOAL_V + sideV * (4 + this.rng.next() * 7), 3, W - 3);
@@ -2942,7 +3034,7 @@ export class MatchEngine {
       }
       if (def) this.giveBall(def, Math.round(2 * TS), false, def.slotPos === 'GK' ? 'catch' : 'clear');
       else this.goalKick(dt.side);
-    } }, gk, { kick: 'parry' });
+    } }, gk, { kick: gk ? 'parry' : 'clear' });
   }
 
   private cross(c: LivePlayer, t: TeamState, dead = false): void {

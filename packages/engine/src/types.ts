@@ -182,7 +182,8 @@ export interface Snapshot {
 export type TouchKind =
   | 'pass' | 'shot' | 'header' | 'cross' | 'throw'          // Ball verlässt den Spieler (Beginn eines Flugs)
   | 'control' | 'tackle' | 'intercept' | 'clear'           // Feldspieler übernimmt/klärt
-  | 'save' | 'catch' | 'parry' | 'block';                  // Torwart/Blocker
+  | 'save' | 'catch' | 'parry' | 'block'                   // Torwart/Blocker
+  | 'slide' | 'slide_block';                               // Grätsche (freier Ball nach zu weiter Mitnahme) bzw. Grätschblock
 
 /** Ausgang eines Flugs, soweit er beim Abspiel feststeht (Schüsse, Pässe) – nur Darstellung */
 export type FlightResult = 'ok' | 'lost' | 'offside' | 'goal' | 'save' | 'parry' | 'post' | 'wide' | 'block' | 'clear';

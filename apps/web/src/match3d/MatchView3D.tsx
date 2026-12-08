@@ -98,6 +98,8 @@ export interface MatchView3DProps {
 
 /** Dauer des Einlauf-Schwenks (Schrägtotale → Heimtribüne → Fernsehkamera), endet mit dem Einlauf */
 export const WALKOUT_PAN_MS = 5500;
+/** Bildbreite (m) der Fernsehkamera bei Ecken: Schütze an der Fahne und Strafraum zusammen im Bild */
+const CORNER_SPAN = 44;
 const smooth = (x: number) => { const t = Math.max(0, Math.min(1, x)); return t * t * (3 - 2 * t); };
 
 export function MatchView3D({ source, teams, homeColor, awayColor, stadium, slow = 1, camera = 'tv', onFrame, handle, className, events, sound = null, onEvent, onError, walkout = null, idle = false }: MatchView3DProps) {
@@ -321,7 +323,7 @@ export function MatchView3D({ source, teams, homeColor, awayColor, stadium, slow
     const tv = new TvCamera();
     const tvIn: TvInput = { ball: [PL / 2, PW / 2, 0], possession: null, live: false, flight: null, shot: null, focus: null, T: 0 };
     const camState = { x: 0, z: 0, zoom: 1 };
-    const camPos = new THREE.Vector3(), camLook = new THREE.Vector3(), cPos = new THREE.Vector3(), cLook = new THREE.Vector3(), cornerBall = new THREE.Vector3();
+    const camPos = new THREE.Vector3(), camLook = new THREE.Vector3();
     const updateCamera = (bx: number, by: number, dt: number, T = -1) => {
       const mode = live.current.camera;
       if (h.closeUp || mode === 'close') {
@@ -365,23 +367,19 @@ export function MatchView3D({ source, teams, homeColor, awayColor, stadium, slow
         tvIn.shot = sf ? { from: sf.from, goalX: sf.to[0] > PL / 2 ? PL : 0 } : null;
         // Torjubel: Torschütze im Bild, etwas enger
         tvIn.focus = cel && scorer ? { x: bx, y: by, span: 34 - 8 * cel.w } : null;
+        // Ecke: dieselbe erhöhte Fernsehkamera schwenkt an der Seitenlinie entlang zur Ecke – Schütze an der Fahne und
+        // Strafraum im Bild; nach der Ausführung folgt sie dem Ball (kein Schnitt auf eine eigene Eckenkamera)
+        const cs = director && T >= 0 && !tvIn.focus ? director.staging.cornerShot(T) : null;
+        if (cs && cs.w > 0.02) {
+          const { flag, spot } = cs.shot;
+          let fx = flag[0] + (spot[0] - flag[0]) * 0.55, fy = flag[1] + (spot[1] - flag[1]) * 0.5;
+          if (cs.follow > 0) { fx += (bx - fx) * cs.follow * 0.6; fy += (by - fy) * cs.follow * 0.6; }
+          tvIn.focus = { x: fx, y: fy, span: CORNER_SPAN };
+        }
         const pose = tv.update(tvIn, dt, cam.aspect);
         camPos.set(pose.pos[0], pose.pos[1], pose.pos[2]);
         camLook.set(pose.look[0], pose.look[1], pose.look[2]);
         let fov = pose.fov;
-        // Ecke: Regiekamera schräg hinter der Eckfahne (Fahne, Ball, Schütze, Strafraum), nach dem Schuss zurück
-        const cs = director && T >= 0 ? director.staging.cornerShot(T) : null;
-        if (cs && cs.w > 0) {
-          const { flag, spot } = cs.shot;
-          const ox = flag[0] - spot[0], oy = flag[1] - spot[1], ol = Math.hypot(ox, oy) || 1;
-          // hinter der Fahne (≤ 8,5 m, Abstand zur Tribüne), Fahne/Ball/Schütze im unteren Bilddrittel, Strafraum oben
-          cPos.set(flag[0] + (ox / ol) * 8.5 - PL / 2, 5.2 + cs.follow * 1.5, flag[1] + (oy / ol) * 8.5 - PW / 2);
-          cLook.set(flag[0] + (spot[0] - flag[0]) * 0.25 - PL / 2, 0.8, flag[1] + (spot[1] - flag[1]) * 0.25 - PW / 2);
-          if (cs.follow > 0) cLook.lerp(cornerBall.set(bx - PL / 2, 0.8, by - PW / 2), cs.follow * 0.85);
-          const w = cs.w * cs.w * (3 - 2 * cs.w);
-          camPos.lerp(cPos, w); camLook.lerp(cLook, w);
-          fov += (46 - fov) * w;
-        }
         // Einstieg: Drehbuch-Kamera (Totale, Choreo, Tunnel, Aufstellung), am Ende weich in diese Fernsehkamera
         if (introNow && intro) {
           tvShot.pos[0] = camPos.x + PL / 2; tvShot.pos[1] = camPos.z + PW / 2; tvShot.pos[2] = camPos.y;
