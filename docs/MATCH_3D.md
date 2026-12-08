@@ -559,6 +559,28 @@ Messung im Browser: Seed m3d-1, Ticks 200–700, mit TV-Kamera und mit fester Ka
 - **Behebung:** Solche Modelle werden jetzt ausgeblendet. Geplante Bewegungen und laufende Aktionen werden verworfen.
 - **Wiedereinstieg:** Ein neu verbundener Client bekommt keine Position mehr für den Spieler und zeigt ihn deshalb gar nicht erst.
 
+### Abnahme im Browser (dieses Update)
+- **Clips bei 1×** (`record3d.mjs`, TV-Kamera):
+  - hohe Flanke (m3d-1, Tick 628),
+  - Parade mit Ecke am rechten Tor (m3d-5, Tick 748) und am linken Tor (m3d-2, Tick 1900),
+  - Platzverweis (m3d-10, Tick 772),
+  - Annahme in den Lauf (m3d-10, Tick 2578: ZM, 29-m-Diagonale, Drehung um 117°, danach 7 m mit Ball),
+  - Annahme unter Druck (m3d-6, Tick 218: Gegner 1,1 m entfernt, Abschirmen und Ablegen).
+- **Platzverweis im Browser geprüft** (Modelle mit `root.visible`):
+  - ohne Karte 23 von 23 sichtbar (22 Spieler und Schiedsrichter),
+  - ab Tick 785 22 von 23, der Spieler mit Rot ist ausgeblendet und bleibt es über die nächste Unterbrechung,
+  - ein frisch geladener Client (Einstieg nach der Karte) legt ihn gar nicht erst an (22 von 22).
+- **Volllauf „Spiel starten“** (E2E-Match-Server, `full-81k-mp`, zwei Manager, 81.000 ausverkauft, 1280 × 800):
+  - Klick bis Anstoß 18,1 s; Anstoß bis Abpfiff 336,2 s (Halbzeiten 167,9 s und 165,9 s).
+  - Ergebnis 1:2 mit Toren in Tick 399, 970 und 1887.
+  - Gleichlauf: 65 Vergleiche, 0 Ticks Unterschied, gleiche 42 Ereignisse.
+  - Taktik und Wechsel beider Manager angenommen; keine Seitenfehler.
+  - Bildrate Median 3 fps, Bildabstand Median 295 ms, ein Abstand über 500 ms während der Partie. Die längeren Lücken liegen im Einlauf.
+  - Gegenprobe im selben Durchgang (`walkout-full`, 1280 × 720, je 25 s): alter Webstand und neuer Stand gleich, Median 4 fps, 133 bzw. 138 Draw Calls. Die niedrigere Bildrate als im letzten Volllauf (5 fps) liegt am Container, nicht am Update.
+- **E2E:** 47 Tests.
+  - Seed für das frühe Auswärtstor neu gesucht (`goal-seed-13`, Tor nach ≈ 43 s), weil `goal-seed-1` mit der geänderten Engine kein frühes Tor mehr ergibt.
+  - Drei weitere Tests fielen im Gesamtlauf unter Last aus (Fankurve 0:4, zwei Manager in 3D, Stadioneditor) und bestehen einzeln ohne Änderung.
+
 ## Prüfstand (nur Dev-Server)
 
 `apps/web/e2e/m3d.html` liegt unter `http://localhost:5199/e2e/m3d.html`:
