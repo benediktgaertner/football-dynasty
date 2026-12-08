@@ -524,6 +524,41 @@ Hymne in der Mitte. Im Spiel läuft er auf der Diagonale mit, mindestens 10 m vo
 - **Balance unverändert:** über 600 Partien (Stärke 80 gegen 80) gleich viele Tore (3,60 je Spiel) und gleiches xG (3,48). Die Ecken sind unverändert. Messung: `node scripts/match-stats.mjs 600`.
 - **Test „Taktik wirkt“:** Weil sich die Zufallsfolge verschiebt, mittelt der Test jetzt über 6 Seeds. Die Schwelle (+4) bleibt unverändert.
 
+## Update Dezember 2026 (7): Hohe Bälle, Annahme, Zweikämpfe, Ecken, Platzverweis
+
+### Hohe Bälle und Flanken (`ball.ts`, `timeline.ts`)
+Messung im Browser: Seed m3d-1, Ticks 200–700, mit TV-Kamera und mit fester Kamera. Die Serverbilder kamen einmal mit Netzschwankung, einmal gebündelt (`stutter.mjs`, 60 fps).
+- **Seitenwechsel** (35 m, Scheitel 7,2 m): flüssig, keine Stocker, Scheitel 7,31 m zur selben Zeit wie in der Engine.
+- **Flanke** (32 m, Scheitel 4,5 m): Sie wurde 1,0 m zu hoch gezeichnet (5,55 m), weil die Endhöhe (Kopfballhöhe 1,9 m) auf den Scheitel aufgeschlagen wurde. Jetzt wird der Scheitel wie in der Engine über dem Rasen gemessen: gezeichnet 4,56 m.
+- **Endhöhe nach tatsächlicher Annahme:**
+  - Kopfball: 1,9 m. Schuss oder Volley: 0,6 m. Annahme mit dem Fuß, Abfangen oder Tackling: 0,45 m.
+  - Wird die Annahme erst im Flug bekannt, blendet `endZ` die Endhöhe über 4 Ticks über.
+  - Vorher blieb der Ball bei einer Fußannahme in 1,6 m hängen und sank erst im nächsten Pass ab.
+- **Kopfballabwehr:** Die Engine startet den Folgeflug jetzt in Kopfhöhe. Vorher fiel der Ball in einem Bild von 1,8 m auf 0,4 m, jetzt sinkt er gleichmäßig um höchstens 0,22 m je Bild.
+- **Renderuhr:** Das Abspieltempo folgt dem Sollwert geglättet (`CLOCK_SMOOTH_MS` 250 ms). Bei mehr als 3 Ticks Rückstand wird sofort aufgeholt. Die mittlere Tempoänderung je Bild sinkt von 0,011 auf 0,005 (TV, Netzschwankung) und von 0,015 auf 0,006 (fest, gebündelt). Sichtbar war das vorher als kleine Knicke in der Flugkurve.
+- **Flache Pässe:** unverändert. Stocker im Bild 19 → 20 bzw. 25 → 26 von je ≈ 860 Bildern, Sprünge 0–1.
+
+### Annahme mit Körperausrichtung (`director.ts`, `openYaw`)
+- **Offene Annahme:** Bei einem Pass (Annahme bis 3,6 m/s) dreht sich der Annehmende um bis zu 1,4 rad zur Laufrichtung danach. Die Laufrichtung kommt aus der Serverposition 6 Ticks später. Hüfte und Blick zeigen so schon beim Kontakt in die Richtung, in die der erste Kontakt geht, und die Annahmebewegung endet 0,3 s nach dem Kontakt.
+- **Geschlossene Annahme**, dem Ball zugewandt, zum Abschirmen oder Ablegen:
+  - wenn ein Gegner näher als 2,5 m hinter dem Annehmenden steht,
+  - oder wenn die Laufrichtung praktisch der Ballrichtung entspricht (< 0,35 rad) oder ihr entgegen läuft (> 2,6 rad).
+
+### Stehende Zweikämpfe statt Grätschen (`director.ts`, `staging.ts`)
+- Die Engine meldet `slide` (Ballgewinn nach zu weit vorgelegtem Ball) und `slide_block` (Blockgrätsche aus > 3 m) eigens.
+- Nur diese beiden werden als Grätsche gezeigt (`Soccer_Tackle`). Jedes andere Tackling ist ein stehender Zweikampf (`Soccer_Tackle_1`).
+- **Fouls:** Der Täter grätscht nur bei Rot oder Karte mit Verletzung, von hinten und bei mehr als 3,5 m/s; sonst steht er. Grätschen je Partie ≈ 3,4 → ≈ 1,3.
+
+### Parade, Ball ins Aus, Ecke aus der TV-Kamera (`MatchView3D.tsx`, Engine `deflectOut`)
+- **Ball ins Aus:** Paraden zur Ecke, abgefälschte Schüsse und Blocks fliegen in der Engine sichtbar über die Grundlinie (1,2 m hinter der Linie, neben den Pfosten oder über die Latte). Erst dann folgt die Ecke.
+- **Pfosten und Latte:** Ein Treffer springt zu 60 % ins Feld und wird ausgespielt. Den Neustart bestimmt der letzte Kontakt.
+- **Kamera:** Die eigene Eckenkamera ist entfernt. Die TV-Kamera bleibt und rahmt Eckfahne und Strafraum gemeinsam (`CORNER_SPAN` 44 m, Mittelpunkt 55 % von der Fahne zum Elfmeterpunkt). Der Schwenk folgt dem Ball und ist an beiden Toren gleich.
+
+### Platzverweis (`director.ts`)
+- **Fehler:** Hatte ein Spieler keine Serverposition mehr (Rot, Gelb-Rot, ausgewechselt), blieb sein Modell eingefroren stehen, samt Schatten und Markierung.
+- **Behebung:** Solche Modelle werden jetzt ausgeblendet. Geplante Bewegungen und laufende Aktionen werden verworfen.
+- **Wiedereinstieg:** Ein neu verbundener Client bekommt keine Position mehr für den Spieler und zeigt ihn deshalb gar nicht erst.
+
 ## Prüfstand (nur Dev-Server)
 
 `apps/web/e2e/m3d.html` liegt unter `http://localhost:5199/e2e/m3d.html`:
@@ -601,5 +636,5 @@ zwei Manager. Heim klickt „Spiel starten“ und sieht die ganze Partie in der 
 - **Noch nicht genutzte Bewegungen:** Einwurf und Drehung mit Ball. Einwürfe werden als normaler Pass gezeigt.
 - **Bildrate:** Auf echter GPU und auf dem iPad ist sie noch nicht gemessen. Im Container (SwiftShader) regelt die Automatik die Überabtastung auf 1 herunter; die Schärfegewinne durch 1,5×/2× zeigen sich dort nur mit festem Faktor (`?pr=1.5`).
 - **Aufholläufe bei Szenenwechseln:** Versetzt der Server einzelne Spieler um bis zu 12 m (Einwurf, Freistoß), laufen sie in 0,6–2 s hin (Spitze ≈ 9 m/s). Das ist sichtbar schneller als der Rest, aber kein Sprung; weiter Versetzte werden geschnitten.
-- **Annahme:** Der Ball endet am Treffpunkt; der Annehmende macht den letzten Schritt (bis 2,5 m). Seit dem Dribbelmodell rollt der Ball von dort in den ersten Abschnitt, statt an den Fuß zu springen. Steht der Annehmende, stoppt der Ball an der Annahme abrupt (Tempoverhältnis ≈ 0,1). So wirkt das Abtropfen, eine echte Abfederung ist noch nicht modelliert.
+- **Annahme:** Der Ball endet am Treffpunkt; der Annehmende macht den letzten Schritt (bis 2,5 m). Die Körperausrichtung (offen oder abschirmend) wird gewählt, eine eigene Animation „erster Kontakt in den Lauf“ gibt es noch nicht; gezeigt wird die gedrehte Annahmebewegung. Seit dem Dribbelmodell rollt der Ball von dort in den ersten Abschnitt, statt an den Fuß zu springen. Steht der Annehmende, stoppt der Ball an der Annahme abrupt (Tempoverhältnis ≈ 0,1). So wirkt das Abtropfen, eine echte Abfederung ist noch nicht modelliert.
 - **Einstieg bei langsamem Laden:** Lädt die 3D-Ansicht länger als die Totale dauert (kurzer Einlauf ohne Hymne: 3–3,5 s), steigt sie direkt im Tunnel ein. Im Software-Rendering (SwiftShader) wurde die Totale deshalb teils verpasst (Volllauf 81.000: 3D-Bild nach 6,3 s, Einstieg im Tunnel); auf echter GPU nicht gemessen. Mit einer echten Vereinshymne (z. B. 90 s) dauert die Totale 7 s.

@@ -385,3 +385,68 @@ Mit 2400 Partien (`gc-0` bis `gc-2399`) ergibt sich 9,9 / 20,4 / 69,6 % bei 2,76
 - **Torniveau:** Es sinkt gegenüber vorher um etwa 12 %. Das liegt an zwei gewollten Änderungen: Distanzschüsse ohne Not fallen weg, und die Abwehr steht geordnet.
 - **Strafraum-Chancen:** Mehr Chancenqualität bringt kaum zusätzliche Tore, weil die Verwertung im Strafraum bereits bei 67 % liegt. Der Engpass ist die Zahl der Abschlüsse im Strafraum.
 - **Zentrale Durchmärsche:** Gemeint ist ein Lauf aus der eigenen Hälfte bis 22 m vor das Tor gegen eine geordnete Abwehr. Vorher waren es 0,03 je Partie, nachher 0,01, und jeder davon wurde unter Druck gesetzt. Konter gegen eine aufgerückte Kette bleiben möglich.
+
+## Update Dezember 2026 (7): Passspiel nach vorn, stehende Zweikämpfe, Druck beim Abschluss
+
+**Befund vorher (480 Partien, Seeds wie `passstat`, 80 gegen 80, Heimvorteil 0,01):**
+- Von den sichtbaren Pässen (ohne Einwurf, Torwartabwurf, Anstoß) kamen 81,1 % beim eigenen Team an, 73,8 % direkt beim Empfänger. Der Eindruck „jeder dritte Pass geht verloren“ entsteht vor allem durch die 26 % Pässe, die nicht direkt ankommen (abgefälscht, zweiter Ball, Nachlaufen).
+- Verlustursachen je Partie: Abfangen 11,7 (riskante Wahl 6,1, Ausführung 5,6), Annahmefehler 2,2, ins Aus 3,3, ungenau 1,6, Abseits 1,1.
+- Rückpässe 15,6 %; in 8,3 % der Rückpässe gab es eine freie Anspielstation nach vorn.
+- Grätschen-Clips: ≈ 3,4 je Partie (30 % aller Tacklings im Lauf und zwei Drittel der harten Fouls).
+- Abschlüsse unter Druck (< 1,5 m) gingen zu 29,5 % ins Tor, kaum seltener als freie (40,9 %).
+
+**Änderungen (`packages/engine/src/engine.ts`)**
+- **Passwahl.**
+  - Das Risiko eines Passes zählt stärker (`PASS_RISK_EXP` 1,4).
+  - Raumgewinn hat einen eigenen Wert (`PROG_VAL`), der mit der freien Zeit am Ball wächst.
+  - Gibt es ohne Druck eine sichere Option nach vorn (> 4 m Raumgewinn, Erfolg > 72 %), verlieren Rückpässe bis zu 50 % ihres Werts (`BACK_PASS_DAMP`). Unter Druck bleibt der Rückpass voll erlaubt.
+  - Mit Platz vor sich trägt der Ballführer den Ball eher selbst nach vorn (`CARRY_CALM`).
+- **Passausführung.**
+  - Kurze Pässe ohne Druck gelingen etwas sicherer (`SHORT_PASS_BONUS` bis +0,12 unter 30 m).
+  - Zufälliges Aus: 6 % statt 12 % (`PASS_OUT_P`).
+  - Annahmefehler: Grundwert 0,10 statt 0,16 (`RECV_MISS`).
+  - Bei einem ungenauen Pass läuft der vorgesehene Empfänger dem Ball nach, statt stehen zu bleiben.
+- **Zweikämpfe.**
+  - Verliert ein Dribbler den Ball, wird das als Tackling (`tackle`) gemeldet und im Bild als stehender Zweikampf gezeigt.
+  - Als Grätsche (`slide`) gilt der Ballgewinn nur bei einem zu weit vorgelegten Ball (je nach Dribbling 6–30 %).
+  - Ein Schussblock aus mehr als 3 m ist eine Blockgrätsche (`slide_block`).
+- **Abschluss unter Druck.**
+  - Chance × 0,55 bei < 1,5 m Abstand zum Gegenspieler und × 0,75 bei < 3 m (`SHOT_PRESS_*`).
+  - Der Torwart hält solche Schüsse häufiger (`KEEPER_RUSHED_*` 0,8 / 0,88 auf die Torwahrscheinlichkeit bei Schüssen aufs Tor).
+  - Freie Abschlüsse bleiben unverändert.
+- **Ecken aus Abschlüssen.**
+  - Paraden zur Ecke und abgefälschte Blocks fliegen sichtbar ins Toraus (`deflectOut`).
+  - Ein Teil der Fehlschüsse wird von einem Verteidiger nahe der Schussbahn zur Ecke abgefälscht: 26 %, Bahnbreite 4,5 m (`WIDE_DEFLECT_P`, `DEFLECT_W`).
+  - Ein Pfostentreffer springt in 60 % der Fälle ins Feld zurück und wird ausgespielt, sonst gibt es Abstoß.
+- **Kopfballabwehr.** Klärt ein Verteidiger eine Flanke per Kopf, startet der Folgeflug in Kopfhöhe (`part: 'head'`). Vorher fiel der Ball im 3D-Bild von der Stirn auf den Rasen. Die Spiellogik ändert sich dadurch nicht.
+
+**Ergebnis (gleiche Seeds, vorher → nachher)**
+
+| | vorher | nachher |
+|---|---|---|
+| Sichtbare Pässe beim eigenen Team / direkt beim Empfänger (480 Partien) | 81,1 % / 73,8 % | **85,2 % / 78,2 %** |
+| Kurzpass / Steilpass / hoher Pass | 85,9 / 73,8 / 66,4 % | 88,4 / 78,5 / 71,2 % |
+| Unter Druck (< 2,5 m) / frei (> 5 m) | 81,1 / 79,4 % | 84,6 / 84,4 % |
+| Statistik-Passquote (Spielbericht, mit verdichteten Kurzpässen) | 89,0 % | 91,4 % |
+| Verlorene Pässe je Partie | 21,1 | 18,0 |
+| Rückpässe / davon mit freier Option nach vorn | 15,6 % / 8,3 % | **13,4 % / 6,5 %** (unter Druck: 60 % → 57 % der Rückpässe) |
+| Grätschen je Partie | ≈ 3,4 | **≈ 1,3** (1,16 aus dem Spiel, ≤ 0,10 bei Fouls) |
+| Zweikämpfe / Tacklings je Partie | 20,3 / 6,9 | 22,5 / 13,3 (Tacklings stehend) |
+| Fouls je Partie | 7,7 | 8,2 |
+| Abschlüsse / xG / Großchancen (xG > 0,25) je Partie | 9,3 / 1,45 / 1,4 | 10,4 / 1,61 / 1,6 |
+| Tor bei Abschluss unter Druck < 1,5 m / 1,5–3 m | 29,5 % / 35,7 % | **19,1 % / 26,8 %** |
+| Tor bei freiem Abschluss / frei unter 16 m | 40,9 % / 80,3 % | 40,5 % / 79,9 % |
+| Tore je Partie (`goalcat`, 2400 Partien) | 2,76 | **2,62** |
+| Standard / außerhalb / im Strafraum | 9,9 / 20,4 / 69,6 % | 10,8 / 20,4 / 68,9 % |
+| Ecken je Partie / Tore je Ecke | 2,7 / 4,2 % | 2,6 / 4,7 % |
+
+**Balance-Kontrolle (`stat-<oh>-<oa>-i`, Heimvorteil 0,01)**
+
+| | Tore | Fouls | Gelb | Rot | Heim/Remis/Auswärts | Tordifferenz |
+|---|---|---|---|---|---|---|
+| 72:72 (1200 Partien; Fouls und Karten aus 400) | 2,35 → 2,40 | 8,0 → 8,4 | 2,80 → 2,76 | 0,09 → 0,09 | 44,6/30,6/24,8 → 41,9/31,9/26,3 | 0,39 → 0,27 |
+| 76:66 (400 Partien) | 3,29 → 3,27 | 7,7 → 8,0 | 2,81 → 2,88 | 0,11 → 0,13 | 92,3/5,5/2,3 → 90,5/8,0/1,5 | 2,62 → 2,47 |
+
+- **Heimvorteil:** Bei gleicher Stärke sinkt die Heimsiegquote leicht, von 44,6 % auf 41,9 % (≈ 1,3 Standardfehler). Damit liegt sie wieder auf dem Zielwert dieses Dokuments (42 / 30 / 28 %). `BASE_HOME_ADVANTAGE` bleibt deshalb unverändert.
+- **Stärke:** Das stärkere Team (76 gegen 66) gewinnt weiter rund 90 %.
+- **Torniveau:** Es sinkt um ≈ 5 %. Ursache sind die Abschlüsse unter Druck; gute freie Chancen sind so gefährlich wie vorher.
