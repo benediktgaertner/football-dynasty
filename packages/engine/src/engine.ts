@@ -3131,7 +3131,7 @@ export class MatchEngine {
       if (setp) for (const p of this.onPitch(dt.side)) { if (p === def || p.slotPos === 'GK') continue; const [pu, pv] = this.posIn(p, t.side); if (dist(pu, pv, tu, tv) < 2.8) helpers++; }
       if (!att || dA > 3.2) {
         // Ball fliegt ins Leere: erster Verteidiger klärt, sonst Abstoß/zweiter Ball
-        if (def && dD < 5) { this.touch(def, low ? 'clear' : 'header'); second(def, 'clear'); }
+        if (def && dD < 5) { this.touch(def, low ? 'clear' : 'header'); second(def, low ? 'clear' : 'header'); }
         else if (tu > L - 3 && gk) { this.touch(gk, 'catch'); this.giveBall(gk, sec(STOP.keeperHold), false, 'catch'); }
         else if (def) { this.touch(def, 'clear'); second(def, 'clear'); }
         else this.goalKick(dt.side);
@@ -3144,7 +3144,8 @@ export class MatchEngine {
       if (def && this.rng.next() > sigmoid(edge)) {
         def.stats.interceptions++;
         this.touch(def, low ? 'clear' : 'header');
-        second(def, 'clear');
+        // Kopfballabwehr startet in Kopfhöhe (Flug mit part 'head'), sonst fiele der Ball im Bild von der Stirn auf den Rasen
+        second(def, low ? 'clear' : 'header');
         return;
       }
       // Angreifer kommt zum Abschluss: Kopfball (hoch) bzw. Direktabnahme (flach); Bedrängnis durch den Verteidiger
