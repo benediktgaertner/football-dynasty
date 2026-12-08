@@ -572,7 +572,7 @@ export function MatchView3D({ source, teams, homeColor, awayColor, stadium, slow
       assets = a;
       director = new Director(a, tl);
       ball = new BallModel(tl, director);
-      (h as View3DHandle & { debug?: unknown }).debug = { director, ball, tl, stad, renderer };
+      (h as View3DHandle & { debug?: unknown }).debug = { director, ball, tl, stad, renderer, cam, clock };
       scene.add(ball.mesh, ball.shadow);
       ensurePlayers();
       // Shader vorab übersetzen (kein Hänger in der ersten Kamerafahrt), dann einblenden

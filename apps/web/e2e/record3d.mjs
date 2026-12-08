@@ -4,12 +4,13 @@
  * gerendert – flüssiges Video und exakte Messwerte unabhängig von der Bildrate des Rechners.
  *
  *   node e2e/record3d.mjs --seed m3d-1 --start 120 --dur 14000 --fps 30 --out /tmp/goal [--tempo 2] [--tempoAt 5000:1]
- *        [--cam tv] [--w 1280] [--h 720] [--every 1] [--video goal.mp4] [--gait] [--nofootlock] [--intro 60000]
+ *        [--cam tv] [--w 1280] [--h 720] [--every 1] [--video goal.mp4] [--gait] [--nofootlock] [--intro 60000] [--tape band.json]
  *
  * Ausgabe: <out>/f_00000.png …, <out>/trace.json (je Bild: Uhr, gezeigter Tick, neuester Tick, Ball, Modus, Kamera,
  * Abblendung), optional ein MP4 (ffmpeg). Mit --gait zusätzlich gait.json (Sprintwechsel, Schrittfrequenz/-länge,
  * Rutschen des Standfußes je Tempo-Klasse). Mit --intro <ms> beginnt die Aufnahme mit dem Einstieg wie nach
- * „Spiel starten“ (Totale, Choreo, Einlauf, Aufstellung, Übergang; Anpfiff nach <ms>).
+ * „Spiel starten“ (Totale, Choreo, Einlauf, Aufstellung, Übergang; Anpfiff nach <ms>). Mit --tape spielt die Ansicht
+ * aufgezeichnete Serverbilder ab (gleicher Ablauf für Vorher/Nachher-Vergleiche der Darstellung).
  */
 import { chromium } from 'playwright';
 import { execFileSync } from 'node:child_process';
@@ -26,7 +27,9 @@ mkdirSync(out, { recursive: true });
 const b = await chromium.launch({ args: ['--use-gl=angle', '--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--ignore-gpu-blocklist', '--mute-audio'] });
 const p = await b.newPage({ viewport: { width: W, height: H } });
 p.on('pageerror', (e) => console.log('[pageerror]', e.message));
-await p.goto(`${base}/e2e/m3d.html?view=match&seed=${encodeURIComponent(seed)}&start=${start}&tempo=${tempo}&rec=1&hud=0&cam=${cam}&w=${W}&h=${H}${extra ? `&${extra}` : ''}`);
+const tapeFile = arg('tape', null);
+if (tapeFile) await p.route('**/__tape.json', (r) => r.fulfill({ path: tapeFile, contentType: 'application/json' }));
+await p.goto(`${base}/e2e/m3d.html?view=match&seed=${encodeURIComponent(seed)}&start=${tapeFile ? 0 : start}${tapeFile ? '&tape=/__tape.json' : ''}&tempo=${tempo}&rec=1&hud=0&cam=${cam}&w=${W}&h=${H}${extra ? `&${extra}` : ''}`);
 await p.waitForFunction(() => window.__m3d?.rec && window.__m3d.handle.current, null, { timeout: 60000 });
 // Aufwärmen: Modelle laden, Uhr läuft, Partie steht (pausiert)
 await p.evaluate(() => { window.__m3d.lm.source.paused = true; });

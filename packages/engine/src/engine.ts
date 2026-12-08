@@ -66,8 +66,6 @@ const BASE_HOME_ADVANTAGE = 0.02;
 const Q_DUEL = 7;      // Zweikampf/Dribbling: Logit je Punkt Unterschied = 1/Q_DUEL
 const Q_PASS = 50;     // Passqualität gegen Abwehrqualität des Gegners
 const Q_SHOT = 0.032;  // Abschluss gegen Torwart: Torwahrscheinlichkeit × e^(Q_SHOT · Unterschied)
-/** Paraden: < 0,32 zur Ecke (wie bisher), bis PARRY_LOOSE ins Feld (zweiter Ball), sonst festgehalten */
-const PARRY_LOOSE = 0.44;
 /** Bewegungen laufen in echter Fußballzeit: Weg je Tick = Geschwindigkeit × 0,1 s. */
 const VIS = TICK_SECONDS;
 /**
@@ -144,6 +142,9 @@ export interface AiDiagnostics {
   throughBallsCompleted: number;
   takeOns: number;
   takeOnsWon: number;
+  /** Hereingaben (Ecke/Flanke): vom Torwart gefangen bzw. weggefaustet */
+  gkClaims: number;
+  gkPunches: number;
   /** Abpraller nach Paraden ins Feld / davon vom Angreifer erlaufen */
   secondBalls: number;
   secondBallsWon: number;
@@ -237,7 +238,7 @@ const clamp = (x: number, a: number, b: number) => (x < a ? a : x > b ? b : x);
 const dist = (u1: number, v1: number, u2: number, v2: number) => Math.hypot(u1 - u2, v1 - v2);
 /** Kalibrierung Fouls/Karten (Stichprobenmessung, siehe test/cards.stat.test.ts) */
 /** Foulneigung; 1,1 seit Pressing nach Eignung/Lenkverhalten mit Trägheit (sonst ca. 10 % weniger Fouls als vorher) */
-const FOUL_SCALE = 1.1;
+const FOUL_SCALE = 1.1 * 0.8;
 /**
  * Zweikampfversuche je Tick in Gegnernähe (< 3,5 m). 0,35 × 0,66: Seit freie Bälle angelaufen, Passwege geschlossen und
  * Pässe in den Lauf getimt werden, steht ein Gegner rund 50 % öfter so nah am Ballführer (318 statt 211 Ticks je Spiel).
@@ -249,11 +250,35 @@ const DUEL_TRY = 0.35 * 0.66;
  * unter Bedrängnis (xG je Schuss 0,16 statt 0,18); der Faktor hält das Torniveau (docs/BALANCING.md).
  */
 const SHOT_DENSITY = 2.45 * 1.16;
+/**
+ * Torgefahr nach Entfernung des Abschlusses (Dezember 2026 (6)). Vorher galt SHOT_DENSITY für jede Entfernung: Ein Schuss
+ * aus 24 m traf in 18 % der Fälle, ein Abschluss im Strafraum in 71 %. Jetzt: bis SHOT_NEAR_M gilt SHOT_NEAR, ab
+ * SHOT_FAR_M gilt SHOT_FAR, dazwischen linear. Torverteilung und Kalibrierung: docs/BALANCING.md.
+ */
+const SHOT_NEAR = 4.2;
+const SHOT_FAR = 2.0;
+const SHOT_NEAR_M = 14;
+const SHOT_FAR_M = 27;
+const shotDensity = (d: number) => (d <= SHOT_NEAR_M ? SHOT_NEAR : d >= SHOT_FAR_M ? SHOT_FAR : SHOT_NEAR + ((SHOT_FAR - SHOT_NEAR) * (d - SHOT_NEAR_M)) / (SHOT_FAR_M - SHOT_NEAR_M));
+/**
+ * Torwart bei Distanzschüssen: Reaktionszeit (Entfernung ÷ Schusshärte) gegen Stellungsspiel/Reflexe. Je länger der Ball
+ * unterwegs ist, desto öfter erreicht ihn der Torwart; Platzierung und verdeckte Sicht erschweren die Parade.
+ */
+const keeperReach = (d: number, react: number, gkSkill: number, precision: number, screened: number) =>
+  d <= 16 ? 1 : clamp(1 - Math.max(0, react - 0.45) * 2.0 * (gkSkill / 70) * (1.2 - precision * 0.45) + Math.min(2, screened) * 0.07, 0.3, 1);
+/**
+ * Ein Abschluss gibt den Ball in aller Regel her (Abstoß, Torwartball). Nah am Tor ist der Abschluss der Zweck des Angriffs
+ * (kaum Kosten), aus der Distanz verschenkt er einen Angriff, der noch besser werden könnte (bis SHOT_LOSS_FAR des aktuellen
+ * Angriffswerts ab 28 m).
+ */
+const SHOT_LOSS_NEAR = 0.1;
+const SHOT_LOSS_FAR = 0.3;
+const shotLoss = (d: number) => SHOT_LOSS_NEAR + (SHOT_LOSS_FAR - SHOT_LOSS_NEAR) * clamp((d - 14) / 14, 0, 1);
 const CARD_SCALE = 0.72;
 const sigmoid = (x: number) => 1 / (1 + Math.exp(-x));
 
 function emptyDiag(): AiDiagnostics {
-  return { decisions: 0, shotZone: 0, shotZoneShots: 0, shotZoneBackPasses: 0, throughBalls: 0, throughBallsCompleted: 0, takeOns: 0, takeOnsWon: 0, secondBalls: 0, secondBallsWon: 0, crosses: 0, shields: 0, blocks: 0, gkDist: 0, gkDistWon: 0, gkShort: 0, gkThrow: 0, gkLong: 0, gkLongWon: 0, turns: 0, turnsWon: 0, layoffs: 0, checkRuns: 0, widthRuns: 0, depthRuns: 0, supportRuns: 0, counterPresses: 0, counterPressWins: 0 };
+  return { decisions: 0, shotZone: 0, shotZoneShots: 0, shotZoneBackPasses: 0, throughBalls: 0, throughBallsCompleted: 0, takeOns: 0, takeOnsWon: 0, secondBalls: 0, secondBallsWon: 0, crosses: 0, shields: 0, blocks: 0, gkClaims: 0, gkPunches: 0, gkDist: 0, gkDistWon: 0, gkShort: 0, gkThrow: 0, gkLong: 0, gkLongWon: 0, turns: 0, turnsWon: 0, layoffs: 0, checkRuns: 0, widthRuns: 0, depthRuns: 0, supportRuns: 0, counterPresses: 0, counterPressWins: 0 };
 }
 
 function emptyTeamStats(): TeamMatchStats {
@@ -267,7 +292,7 @@ export function expectedGoals(u: number, v: number, header = false): number {
   const a2 = Math.atan2(GOAL_V - 3.66 - v, GOAL_U - u);
   const angle = Math.abs(a1 - a2);
   const xg = sigmoid(-0.35 - 0.11 * d + 1.4 * angle);
-  return header ? xg * 0.6 : xg;
+  return header ? xg * 0.48 : xg;
 }
 
 export class MatchEngine {
@@ -281,6 +306,10 @@ export class MatchEngine {
   private possession: Side = 'home';
   private carrier: LivePlayer | null = null;
   private holdTicks = 0;
+  /** Messwerkzeuge: zuletzt gewählte Option und (falls debugDecide) alle bewerteten Optionen der letzten Entscheidung */
+  lastDecision = '';
+  debugDecide = false;
+  lastOptions: Array<{ kind: string; gain: number; loss: number }> = [];
   private flight: Flight | null = null;
   /** Darstellungsdaten des laufenden Flugs und letzte Ballkontakte (kein Einfluss auf den Ablauf) */
   private flightInfo: FlightInfo | null = null;
@@ -704,7 +733,11 @@ export class MatchEngine {
       length = 30 - (ti.pressingIntensity - 3) * 2;
     }
     let u = line + rel * length;
-    const widthF = inPoss ? 0.75 + ti.attackWidth * 0.08 : 0.55 + ti.defensiveWidth * 0.07;
+    let widthF = inPoss ? 0.75 + ti.attackWidth * 0.08 : 0.55 + ti.defensiveWidth * 0.07;
+    // Kompakte Kette: je näher der Ball dem eigenen Tor, desto enger steht die Abwehr (Innenverteidiger etwa 10–12 m
+    // auseinander, Außenverteidiger rücken ein). Der Ballseiten-Versatz unten zieht die Kette zum Ball, der ballferne
+    // Außenverteidiger steht dadurch eingerückt.
+    if (!inPoss && p.ay < 32) widthF *= 0.8 + 0.2 * clamp((bu - 25) / 35, 0, 1);
     let v = GOAL_V + ((p.ax / 100) * W - GOAL_V) * widthF + (bv - GOAL_V) * (inPoss ? 0.15 : 0.3);
     const ins = p.instr;
     if (inPoss) {
@@ -718,6 +751,9 @@ export class MatchEngine {
       if (ins.has('roam')) v += Math.sin(this.tick / 37 + p.input.shirt) * 6;
       const overload = t.adv.overload;
       if (overload === 'left') v -= 4; else if (overload === 'right') v += 4; else if (overload === 'center') v = GOAL_V + (v - GOAL_V) * 0.8;
+      // Aufrücken: vor dem gegnerischen Strafraum schiebt das Mittelfeld nach (Abstand zum Ball 10–18 m statt einer
+      // auseinandergezogenen Mannschaft); die Restverteidigung bleibt davon unberührt
+      if (bu > 62 && rel > 0.3) u = Math.max(u, bu - 10 - (1 - rel) * 12);
       // Restverteidigung: die tiefsten Spieler bleiben hinten
       const deepest = [...field].sort((a, b) => a.ay - b.ay).slice(0, t.adv.restDefense);
       if (deepest.includes(p)) u = Math.min(u, line + 6 + (t.adv.transitionCover ? -4 : 0));
@@ -926,11 +962,11 @@ export class MatchEngine {
     const mentality = 0.75 + t.ti.mentality * 0.1;
     const wideBall = bv < 18 || bv > W - 18;
     // Flankenzone: Strafraum gezielt besetzen (erster Pfosten, zweiter Pfosten, Elfmeterpunkt, Rückraum)
-    if (bu > L - 32 && wideBall && this.tick - this.boxPlanTick > 40 * TS) {
+    if (bu > L - 38 && wideBall && this.tick - this.boxPlanTick > 40 * TS) {
       this.boxPlanTick = this.tick;
       const near = bv < GOAL_V ? GOAL_V - 4 : GOAL_V + 4;
       const far = bv < GOAL_V ? GOAL_V + 6 : GOAL_V - 6;
-      const spots: Array<[number, number]> = [[L - 6, near], [L - 8, far], [L - 12, GOAL_V], [L - 19, GOAL_V + (bv < GOAL_V ? 4 : -4)]];
+      const spots: Array<[number, number]> = [[L - 6, near], [L - 8, far], [L - 12, GOAL_V]];
       const cands = this.onPitch(t.side).filter((p) => p !== c && p.slotPos !== 'GK' && !['CB', 'LB', 'RB'].includes(p.slotPos))
         .sort((a, b) => b.u - a.u);
       const n = Math.min(spots.length, 2 + Math.max(0, t.adv.boxPresence - 1));
@@ -938,7 +974,40 @@ export class MatchEngine {
         const [su, sv] = spots[i]!;
         cands[i]!.run = { u: su + this.rng.normal(0, 1), v: sv + this.rng.normal(0, 1.5), until: this.tick + Math.round(60 * TS), kind: 'box' };
       }
+      // Rückraum: ein nachrückender Mittelfeldspieler besetzt den Raum vor dem Elfmeterpunkt (Rückpass von der Grundlinie,
+      // abgewehrte Flanken)
+      const rest = cands.slice(n).filter((p) => p.slotPos !== 'ST' && p.slotPos !== 'CF');
+      const ru = L - 17, rv = GOAL_V + (bv < GOAL_V ? 3 : -3);
+      const trail = rest.sort((a, b) => dist(a.u, a.v, ru, rv) - dist(b.u, b.v, ru, rv))[0];
+      if (trail) trail.run = { u: ru + this.rng.normal(0, 1), v: rv + this.rng.normal(0, 1.5), until: this.tick + Math.round(60 * TS), kind: 'box' };
       return;
+    }
+    // Zentral vor dem Strafraum: Läufer zwischen die Innenverteidiger, Anspielstation zwischen den Linien (Halbraum),
+    // Breite auf dem ballfernen Flügel, nachrückender Mittelfeldspieler an der Strafraumgrenze (Rückpass/Abpraller)
+    if (bu > L - 38 && !wideBall && this.tick - this.edgePlanTick > 20 * TS) {
+      this.edgePlanTick = this.tick;
+      const free = this.onPitch(t.side).filter((p) => p !== c && p.slotPos !== 'GK' && !['CB', 'LB', 'RB'].includes(p.slotPos) && !this.activeRun(p));
+      const take = (score: (p: LivePlayer) => number) => {
+        let best: LivePlayer | null = null; let bs = -Infinity;
+        for (const p of free) { const sc = score(p); if (sc > bs) { bs = sc; best = p; } }
+        if (best) free.splice(free.indexOf(best), 1);
+        return best;
+      };
+      const fwdish = (p: LivePlayer) => (['ST', 'CF'].includes(p.slotPos) ? 6 : ['CAM', 'LW', 'RW'].includes(p.slotPos) ? 3 : 0);
+      const side = bv < GOAL_V ? 1 : -1;
+      const runner = take((p) => p.u + fwdish(p) - Math.abs(p.v - GOAL_V) * 0.3);
+      if (runner && this.rng.next() < 0.95 * this.creativity(runner)) {
+        runner.run = { u: Math.min(L - 8, off + 2 + this.rng.next() * 4), v: clamp(GOAL_V + side * (2 + this.rng.next() * 5), 8, W - 8), until: this.tick + Math.round(30 * TS), kind: 'behind' };
+        this.diagnostics[t.side].depthRuns++;
+      }
+      const between = take((p) => -dist(p.u, p.v, bu + 5, bv + side * 11));
+      // Zweiter Läufer (Strafraumbesetzung hoch): startet aus dem Halbraum auf den langen Pfosten
+      if (between && t.adv.boxPresence >= 3 && this.rng.next() < 0.5 * this.creativity(between)) between.run = { u: Math.min(L - 8, off + 2), v: clamp(GOAL_V - side * 6, 8, W - 8), until: this.tick + Math.round(30 * TS), kind: 'behind' };
+      else if (between) between.run = { u: Math.min(off - 1, bu + 4 + this.rng.next() * 3), v: clamp(bv + side * (9 + this.rng.next() * 4), 6, W - 6), until: this.tick + Math.round(25 * TS), kind: 'support' };
+      const wide = take((p) => -Math.abs(p.v - (side > 0 ? W - 5 : 5)) - Math.abs(p.u - (L - 22)) * 0.5);
+      if (wide && t.ti.attackWidth >= 2) wide.run = { u: Math.min(off - 1, L - 20), v: side > 0 ? W - 5 : 5, until: this.tick + Math.round(30 * TS), kind: 'width' };
+      const trail = take((p) => -dist(p.u, p.v, L - 23, GOAL_V));
+      if (trail) trail.run = { u: Math.min(bu - 3, L - 21), v: GOAL_V - side * 4, until: this.tick + Math.round(30 * TS), kind: 'support' };
     }
     // Konter: nach Ballgewinn starten Stürmer und Flügel sofort in die Tiefe (Tempo zählt)
     const counter = t.ti.onBallWon === 'counter' && this.tick - this.lastTurnover < sec(2) && bu < L - 30;
@@ -1028,6 +1097,16 @@ export class MatchEngine {
       const laneRef = this.carrier ?? (this.flight && this.flightRun && this.flightRun.p.side !== side ? this.flightRun.p : null);
       // Einwurf/Abstoß: Mitspieler bieten sich an (kurz, Tiefe, breit)
       const offer = this.restartInfo && this.restartInfo.side === side && (this.deadBall || this.carrier === this.restartInfo.taker) ? this.restartOffer(side) : null;
+      // Absicherung: tritt ein Verteidiger vor dem eigenen Strafraum heraus, deckt der nächste Abwehrspieler den Raum hinter ihm
+      let cover: LivePlayer | null = null;
+      const p0 = pressers[0];
+      if (defending && p0 && p0.ay < 32 && this.carrier) {
+        const [cu] = this.posIn(this.carrier, side);
+        if (cu < 40) {
+          let bd = 16;
+          for (const q of players) if (q !== p0 && q.slotPos !== 'GK' && q.ay < 32 && !pressers.includes(q)) { const d = dist(q.u, q.v, p0.u, p0.v); if (d < bd) { bd = d; cover = q; } }
+        }
+      }
       const attackers = defending ? this.onPitch(OTHER[side]).filter((a) => a.run && (a.run.kind === 'behind' || a.run.kind === 'box' || a.run.kind === 'inside')) : [];
       for (const p of players) {
         if (p === this.carrier && !this.flight) continue;
@@ -1068,12 +1147,18 @@ export class MatchEngine {
             } else { tu = cu - 3; tv = cv; }
             urgency = counterPress ? 1 : 0.9;
           } else {
-            const aggr = 0.55 + t.ti.pressingIntensity * 0.09 + (counterPress ? 0.1 : 0);
+            // Vor dem eigenen Strafraum (zentral) wird der Ballführer gestellt, nicht nur begleitet
+            const close = cu < 34 && Math.abs(cv - GOAL_V) < 16;
+            const aggr = close ? 0.92 : 0.55 + t.ti.pressingIntensity * 0.09 + (counterPress ? 0.1 : 0);
             // dritter Mann doppelt von der Seite
             const side2 = pi === 2 ? (p.v < cv ? -1.5 : 1.5) : 0;
             tu = tu + (cu - 1.2 - tu) * Math.min(1, aggr); tv = tv + (cv + side2 - tv) * Math.min(1, aggr);
             urgency = counterPress ? 1 : 0.95;
           }
+        } else if (cover === p && pressers[0]) {
+          // Absicherung: rückt ein Abwehrspieler heraus, sichert der Nebenmann hinter ihm zur Tormitte ab
+          tu = Math.max(3, pressers[0].u - 5); tv = pressers[0].v + (GOAL_V - pressers[0].v) * 0.45;
+          urgency = 0.95;
         } else if (attackers.length && p.slotPos !== 'GK') {
           // nächsten gefährlichen Läufer aufnehmen, wenn er in die eigene Zone läuft
           let best: LivePlayer | null = null; let bd = 9 + this.skill(p, 'gameIntelligence') / 20;
@@ -1097,6 +1182,8 @@ export class MatchEngine {
           else if (carrierBack) tu += 1.5 * (0.5 + 0.5 * gi);
         }
         if (retreat && pi < 0) urgency = Math.max(urgency, 0.85);
+        // Nach Ballverlust: wer vor seiner Position steht, läuft zügig zurück (nicht im Trab)
+        if (defending && pi < 0 && p.slotPos !== 'GK' && p.u > tu + 10) urgency = Math.max(urgency, 0.85);
         }
         // Lenkverhalten: Wunschtempo zum Ziel, Trägheit beim Beschleunigen, Bremsen und in Kurven
         const max = this.speed(p) * urgency * (0.75 + 0.25 * this.fpm(p, 'physical'));
@@ -1142,10 +1229,15 @@ export class MatchEngine {
     // Punkt auf der Linie Gegenspieler → Ball, 30 % Richtung Ball, leicht torseitig
     const lu = au + (cu - au) * 0.3 - 1.2, lv = av + (cv - av) * 0.3;
     const w = clamp(0.2 + gi * 0.35 + (this.skill(p, 'defending') / 99) * 0.3 + (tight ? 0.15 : 0), 0, 0.92);
-    set(clamp(tu0 + (lu - tu0) * w, 2, L - 2), clamp(tv0 + (lv - tv0) * w, 1, W - 1));
+    let nu = tu0 + (lu - tu0) * w, nv = tv0 + (lv - tv0) * w;
+    // Abwehrkette vor dem eigenen Strafraum: Gegenspieler werden in der Zone übernommen, die Kette reißt nicht auseinander
+    // (Innenverteidiger bleiben zentral, seitlich höchstens 4 m aus der Position)
+    if (p.ay < 32 && cu < 40) { nv = tv0 + clamp(nv - tv0, -7, 7); nu = Math.min(nu, tu0 + 5); }
+    set(clamp(nu, 2, L - 2), clamp(nv, 1, W - 1));
   }
 
   private boxPlanTick = -100;
+  private edgePlanTick = -100;
   private counterPlanned = -1;
 
   private lastTurnover = -100;
@@ -1355,6 +1447,11 @@ export class MatchEngine {
       const zones: Array<[number, number]> = [[L - 0.8, GOAL_V + s * 3.2]];
       const nz = zonal === 'mixed' ? 3 : 5;
       for (let i = 0; i < nz; i++) zones.push([L - 5.6, GOAL_V + (i - (nz - 1) / 2) * 2.7]);
+      for (const z of zones) { const p = take(z); if (p) targets.set(p, z); }
+    }
+    // Ecke: Raumdeckung an den gefährlichsten Zonen (kurzer Pfosten, Fünfmeterraum vorn, Elfmeterpunkt), dazu Manndeckung
+    if (kind === 'corner' && att.input.settings.corner_routine !== 'short') {
+      const zones: Array<[number, number]> = [[L - 1.2, GOAL_V + s * 3.2], [L - 5.5, GOAL_V + s * 1.2], [L - 10.5, GOAL_V - s * 0.8]];
       for (const z of zones) { const p = take(z); if (p) targets.set(p, z); }
     }
     // Manndeckung der gefährlichen Angreifer (zwischen Gegner und Tor)
@@ -1641,6 +1738,8 @@ export class MatchEngine {
         const edge = op ? clamp(Math.exp((this.skill(op, 'defending') * 0.7 + this.skill(op, 'physical') * 0.3 - this.skill(c, 'dribbling') * 0.7 - this.skill(c, 'physical') * 0.3) / 22), 0.5, 2) : 1;
         if (this.rng.next() < 0.1 * blocked * edge && op) { op.stats.tacklesWon++; this.giveBall(op, Math.round(2 * TS), false, 'tackle'); return; }
       }
+      // Zugestellt: nicht stehen bleiben und auf das Tackling warten, sondern im nächsten Moment neu entscheiden (Abspiel, Schuss)
+      if (this.carrier === c) this.holdTicks = Math.min(this.holdTicks, 1);
       this.steer(c, c.u, c.v, 1.5);
       this.setBallFrom(c.side, c.u, c.v);
       return;
@@ -1878,6 +1977,14 @@ export class MatchEngine {
     return Math.exp((sk - (q.gk * 0.45 + q.def * 0.55)) * Q_SHOT) * nerve;
   }
 
+  /** Geschätzte Torchance eines Abschlusses aus (u, v) – gleiche Faktoren wie die Ausführung in shoot(), ohne Zufall */
+  private shotEstimate(c: LivePlayer, xgRaw: number, d: number, pressure: number, lane: number): number {
+    const react = d / (17 + (this.skill(c, 'shooting') * 0.75 + this.skill(c, 'physical') * 0.25) / 99 * 13);
+    const gkq = this.teamQuality(OTHER[c.side]).gk;
+    return xgRaw * shotDensity(d) * this.finishing(c, pressure) * 0.72 ** lane * (pressure < 1.5 ? 0.65 : pressure < 3 ? 0.85 : 1)
+      * keeperReach(d, react, gkq, this.skill(c, 'shooting') / 99, lane);
+  }
+
   /** Geschätzte Passerfolgsquote – dieselbe Formel nutzt passTo für die Ausführung */
   private passSuccess(c: LivePlayer, t: TeamState, toU: number, toV: number, pressure: number, opt: { through?: boolean; lofted?: boolean; finish?: boolean; gk?: 'short' | 'throw' | 'long' }): number {
     const d = dist(c.u, c.v, toU, toV);
@@ -1931,20 +2038,22 @@ export class MatchEngine {
 
     // --- Abschluss ---------------------------------------------------------
     const xgRaw = expectedGoals(c.u, c.v);
+    const dGoal = dist(c.u, c.v, GOAL_U, GOAL_V);
     const lane = c.u > 55 ? this.laneBlockers(t.side, c.u, c.v).length : 9;
-    const shotValue = xgRaw * this.finishing(c, pressure) * 0.72 ** lane * (pressure < 1.5 ? 0.75 : pressure < 3 ? 0.88 : 1);
+    // Geschätzte Torchance des Abschlusses (wie die Ausführung: Lage, Entfernung, Schussweg, Bedrängnis, Torwart)
+    const shotValue = this.shotEstimate(c, xgRaw, dGoal, pressure, lane);
     const inShotZone = shotValue >= 0.08;
     if (inShotZone) dg.shotZone++;
-    if (c.u > 60) {
+    if (dGoal < 34) {
       let bias = (c.instr.has('shoot_more') ? 1.3 : 1) * (ti.chanceCreation === 'quick' ? 1.15 : ti.chanceCreation === 'patient' ? 0.9 : 1);
-      // Gute Abschlussposition: der Schuss ist die Regel (Profis schließen ab)
-      if (xgRaw >= 0.06) bias *= 1.7;
-      // Unter Druck schneller abschließen
-      if (pressure < 2.5 && xgRaw > 0.04) bias *= 1.2;
-      // Freie Schussbahn aus der zweiten Reihe (bis ca. 28 m): gute Schützen ziehen ab
-      const dGoal = dist(c.u, c.v, GOAL_U, GOAL_V);
-      if (lane === 0 && pressure > 2 && dGoal < 28 && dGoal > 16) bias *= 1.5 + (this.skill(c, 'shooting') - 60) / 50;
-      opts.push({ kind: 'shoot', gain: shotValue * bias, loss: (1 - shotValue) * here * 0.12, run: () => { dg.shotZoneShots += inShotZone ? 1 : 0; this.shoot(c, t, xgRaw, pressure, false); } });
+      // Gute Abschlussposition (Strafraum, freie Bahn): der Schuss ist die Regel (Profis schließen ab)
+      if (xgRaw >= 0.12) bias *= 1.6;
+      // Unter Druck in guter Lage schneller abschließen
+      if (pressure < 2.5 && xgRaw > 0.08) bias *= 1.2;
+      // Freie Schussbahn aus der zweiten Reihe (16–26 m): gute Schützen ziehen bevorzugt ab
+      if (lane === 0 && pressure > 2 && dGoal < 26 && dGoal > 16) bias *= 1.3 + Math.max(0, this.skill(c, 'shooting') - 60) / 45;
+      // Ein Abschluss gibt den Ball fast immer her: Verlust = Angriffswert der aktuellen Lage
+      opts.push({ kind: 'shoot', gain: shotValue * bias, loss: (1 - shotValue) * here * shotLoss(dGoal), run: () => { dg.shotZoneShots += inShotZone ? 1 : 0; this.shoot(c, t, xgRaw, pressure, false); } });
     }
 
     // --- Pässe (inkl. Steilpass, Querpass, Zurücklegen, Verlagerung) ---------
@@ -1953,6 +2062,8 @@ export class MatchEngine {
     const risky = (c.instr.has('risky_passes') ? 1.3 : c.instr.has('safe_passes') ? 0.75 : 1) * (won && ti.onBallWon === 'counter' ? 1.4 : ti.buildUp === 'short' || ti.chanceCreation === 'patient' ? 0.85 : 1);
     const offLine = this.offsideLine(t.side);
     const wide = c.v < 16 || c.v > W - 16;
+    // Durchbruch über außen bis in den Strafraum (seitlich vom Tor): flacher Rückpass in die Mitte
+    const byline = c.u > L - 17 && Math.abs(c.v - GOAL_V) > 8;
     const focus = ti.attackFocus;
     for (const m of this.onPitch(t.side)) {
       if (m === c || m.slotPos === 'GK') continue;
@@ -1967,14 +2078,17 @@ export class MatchEngine {
       if (m.u > offLine + 0.3 && m.u > L / 2 && m.u > c.u && this.rng.next() < 0.25 + 0.75 * gi) continue;
       const through = pt.running && pt.u > c.u + 6;
       const lofted = d > 34 || (Math.abs(pt.v - c.v) > 28 && d > 26);
-      const cutback = wide && c.u > L - 14 && pt.u > L - 22 && pt.u < c.u && Math.abs(pt.v - GOAL_V) < 11;
+      const cutback = (wide || byline) && c.u > L - 17 && pt.u > L - 22 && pt.u < c.u + 1 && Math.abs(pt.v - GOAL_V) < 10 && Math.abs(pt.v - GOAL_V) < Math.abs(c.v - GOAL_V) - 4;
       if (through && (t.adv.throughBalls - 1) * 0.25 + vision < 0.45) continue;
       let pS = this.passSuccess(c, t, pt.u, pt.v, pressure, { through, lofted, finish: cutback });
       pS = clamp(pS * (1 + this.rng.normal(0, (1 - vision) * 0.12)), 0.05, 0.99);
       // Pass nach vorn mit dem Rücken zum Tor: blind über die Schulter, nur gute Passgeber spielen ihn sauber
       if (blind > 0 && pt.u > c.u + 3) pS *= 1 - blind * (0.24 - 0.14 * vision) * (opBehind ? 1.3 : 1);
       const recvOpen = Math.min(this.nearestOpponentTo(t.side, pt.u, pt.v), 10);
-      const recvChance = expectedGoals(pt.u, pt.v) * this.finishing(m, recvOpen) * (recvOpen > 3 ? 1 : 0.8) * 0.72 ** this.laneBlockers(t.side, pt.u, pt.v).length;
+      // Torchance des Empfängers nach der Annahme (gleiche Schätzung wie beim eigenen Abschluss); Rückpass in den Rückraum:
+      // Ball kommt flach in den Lauf, die Abwehr ist zur Grundlinie orientiert (Abschluss direkt)
+      const recvLane = this.laneBlockers(t.side, pt.u, pt.v).length;
+      const recvChance = this.shotEstimate(m, expectedGoals(pt.u, pt.v), dist(pt.u, pt.v, GOAL_U, GOAL_V), recvOpen, Math.max(0, recvLane - (cutback ? 1 : 0))) * (recvOpen > 3 ? 1 : 0.8);
       let value = Math.max(this.threat(pt.u, pt.v) * (0.85 + Math.min(recvOpen, 8) * 0.03), recvChance * (cutback ? 1.05 : 0.9));
       // Taktik: Passlänge, Risiko, Angriffsseite
       const prog = pt.u - c.u;
@@ -1996,9 +2110,13 @@ export class MatchEngine {
           if (inShotZone && back) dg.shotZoneBackPasses++;
           if (through) dg.throughBalls++;
           if (layoff) dg.layoffs++;
-          // Doppelpass: kurzer Pass, Passgeber startet sofort in den Raum
-          if (!through && !lofted && !cutback && pressure < 4 && c.u > 35 && d > 5 && d < 14 && this.rng.next() < 0.35 * vision) {
-            c.run = { u: Math.min(L - 8, c.u + 13), v: clamp(c.v + (m.v > c.v ? 3 : -3), 3, W - 3), until: this.tick + Math.round(40 * TS), kind: 'give_go' };
+          // Doppelpass: kurzer Pass, Passgeber startet sofort in den Raum. Vor dem Strafraum (zentral, 18–35 m) häufiger und
+          // mit Lauf in den Strafraum (Abschluss nach dem Einlaufen)
+          const edge = c.u > L - 35 && c.u < L - 15 && Math.abs(c.v - GOAL_V) < 20;
+          if (!through && !lofted && !cutback && pressure < 4 && c.u > 35 && d > 5 && d < 14 && this.rng.next() < (edge ? 0.6 : 0.35) * vision) {
+            const ru = edge ? L - 9 - this.rng.next() * 3 : Math.min(L - 8, c.u + 13);
+            const rv = edge ? clamp(GOAL_V + (m.v > c.v ? -1 : 1) * (2 + this.rng.next() * 4), 3, W - 3) : clamp(c.v + (m.v > c.v ? 3 : -3), 3, W - 3);
+            c.run = { u: ru, v: rv, until: this.tick + Math.round(40 * TS), kind: 'give_go' };
             this.wallPass = { receiver: m, giverId: c.input.id, at: Math.round(2 * TS) };
           }
           this.passTo(c, t, m, pressure, cutback ? { finish: true } : pt.running ? { lead: [pt.u, pt.v], through } : { lofted });
@@ -2007,14 +2125,14 @@ export class MatchEngine {
     }
 
     // --- Flanke ------------------------------------------------------------
-    if ((c.v < 20 || c.v > W - 20) && c.u > 65) {
+    if ((c.v < 20 || c.v > W - 20) && c.u > 68) {
       const box = this.onPitch(t.side).filter((p) => p !== c && p.slotPos !== 'GK' && ((p.u > L - 20 && Math.abs(p.v - GOAL_V) < 16) || (p.run?.kind === 'box' && p.run.u > L - 20)));
       if (box.length) {
         const low = t.adv.crossHeight === 'low';
         const tgt = Math.max(...box.map((p) => this.skill(p, low ? 'shooting' : 'heading')));
         const pC = clamp(0.35 + (this.skill(c, 'crossing') / 99) * 0.4 + (t.adv.boxPresence - 2) * 0.06, 0.1, 0.9);
         const def = this.crowdAround(t.side, L - 8, GOAL_V, 9);
-        const hx = expectedGoals(L - 8, GOAL_V, !low) * 0.95 * sigmoid((tgt - 60) / 12 - def * 0.15) * 1.6;
+        const hx = expectedGoals(L - 8, GOAL_V, !low) * 0.95 * sigmoid((tgt - 60) / 12 - def * 0.15) * 2.8;
         const mod = (0.6 + ti.crossFrequency * 0.15) * (c.instr.has('cross_often') ? 1.35 : 1) * (c.instr.has('to_byline') && c.u > 90 ? 1.3 : 1) * (c.instr.has('cut_inside') ? 0.7 : 1);
         opts.push({ kind: 'cross', gain: pC * hx * mod, loss: (1 - pC) * (here * 0.5 + this.lossCost(c.u)), run: () => { dg.crosses++; this.cross(c, t); } });
       }
@@ -2051,8 +2169,17 @@ export class MatchEngine {
     if (near === 0 && !backToGoal && c.u < L - 8 && !(inShotZone && c.u > L - 14)) {
       const fu = Math.min(L - 6, c.u + 7);
       const fv = c.v + (GOAL_V - c.v) * (c.u > 70 ? 0.25 : 0.05);
-      const pKeep = clamp(0.9 + this.skill(c, 'dribbling') / 1000 + (pressure > 6 ? 0.05 : 0), 0.6, 0.995);
-      const carry = Math.max(this.threat(fu, fv), expectedGoals(fu, fv) * this.finishing(c, 4) * 0.85) * (0.96 + (this.skill(c, 'pace') - 60) / 600) * (inShotZone ? 0.7 : 1);
+      // Vor dem Strafraum: Wer in einen geordneten Block läuft, verliert den Ball öfter, und der Abschluss danach ist verstellt
+      // (Gegner um den Zielpunkt, Schussweg). Freier Raum (Konter gegen hohe Linie) bleibt so wertvoll wie bisher.
+      const block = c.u > L - 40 ? this.crowdAround(t.side, fu, fv, 7) : 0;
+      // Geordneter Block: zwei oder mehr Gegner torseitig in den nächsten 10 m – das Dribbling führt in die Abwehr, nicht zum Abschluss
+      const wall = c.u > L - 40 ? this.goalSideDefenders(c, 10) : 0;
+      const pKeep = clamp(0.9 + this.skill(c, 'dribbling') / 1000 + (pressure > 6 ? 0.05 : 0) - block * 0.05 - Math.max(0, wall - 1) * 0.06, 0.6, 0.995);
+      const fLane = fu > L - 35 ? this.laneBlockers(t.side, fu, fv).length : 0;
+      // Während der Ballführer 7 m dribbelt, rücken die Verteidiger etwa 4 m heran
+      const fOpen = clamp(this.nearestOpponentTo(t.side, fu, fv) - 4, 0, 10);
+      const fShot = fu > L - 35 ? this.shotEstimate(c, expectedGoals(fu, fv), dist(fu, fv, GOAL_U, GOAL_V), fOpen, fLane) : expectedGoals(fu, fv) * this.finishing(c, 4) * 0.85;
+      const carry = (wall >= 2 ? this.threat(fu, fv) * (1 - Math.min(3, wall - 1) * 0.12) : Math.max(this.threat(fu, fv) * (1 - Math.min(3, block) * 0.12), fShot)) * (0.96 + (this.skill(c, 'pace') - 60) / 600) * (inShotZone ? 0.7 : 1);
       opts.push({ kind: 'carry', gain: pKeep * carry * dribbleMod * (c.instr.has('run_into_space') ? 1.15 : 1), loss: (1 - pKeep) * (here + this.lossCost(c.u)), run: () => { this.holdTicks = Math.round(6 * TS); this.dribble(c, pressure); } });
     } else if (near === 1 && op && op.beatenUntil < this.tick && c.u > 40) {
       const att = this.skill(c, 'dribbling') * 0.65 + this.skill(c, 'pace') * 0.25 + this.skill(c, 'physical') * 0.1;
@@ -2094,12 +2221,14 @@ export class MatchEngine {
       opts.push({ kind: 'hold', gain: here * 0.97, loss: 0.002, run: () => { this.holdTicks = Math.round(4 * TS); this.dribble(c, pressure); } });
     }
 
-    if (opts.length === 0) { this.holdTicks = Math.round(4 * TS); this.dribble(c, pressure); return; }
+    if (opts.length === 0) { this.lastDecision = 'none'; this.holdTicks = Math.round(4 * TS); this.dribble(c, pressure); return; }
+    if (this.debugDecide) this.lastOptions = opts.map((o) => ({ kind: o.kind, gain: o.gain, loss: o.loss }));
     let best: Opt = opts[0]!; let bs = -Infinity;
     for (const o of opts) {
       const sc = o.gain * Math.exp(this.rng.normal(0, sigma)) - o.loss;
       if (sc > bs) { bs = sc; best = o; }
     }
+    this.lastDecision = best.kind;
     best.run();
   }
 
@@ -2677,17 +2806,18 @@ export class MatchEngine {
   private shoot(c: LivePlayer, t: TeamState, xgBase: number, pressure: number, header: boolean, setPiece?: 'free_kick' | 'penalty' | 'corner'): void {
     const dt = this.teams[OTHER[t.side]];
     const gk = this.keeper(dt);
-    // Verdichtete Partie: jede gezeigte Chance steht für mehr Spielzeit ⇒ höhere Torgefahr je Abschluss
-    let xg = xgBase * SHOT_DENSITY * (pressure < 1.5 ? 0.65 : pressure < 3 ? 0.85 : 1);
+    // Verdichtete Partie: jede gezeigte Chance steht für mehr Spielzeit ⇒ höhere Torgefahr je Abschluss; aus der Distanz
+    // weniger (shotDensity). Direkte Freistöße und Elfmeter haben ihren eigenen Wert (keine Verdichtung).
+    const shotDist = dist(c.u, c.v, GOAL_U, GOAL_V);
+    const dens = setPiece ? 1 : shotDensity(shotDist);
+    let xg = xgBase * dens * (pressure < 1.5 ? 0.65 : pressure < 3 ? 0.85 : 1);
     const shotSkill = header ? this.skill(c, 'heading') : setPiece === 'free_kick' ? this.skill(c, 'freeKicks') : setPiece === 'penalty' ? this.skill(c, 'penalties') : this.skill(c, 'shooting');
     xg = clamp(xg, 0.005, 0.95);
     t.stats.shots++; c.stats.shots++;
-    t.stats.xg += xg; c.stats.xg += xg;
     // Schusshärte (Schießen + Physis) und Präzision (Schießen, Mentalität unter Druck)
     const power = header ? 10 + this.skill(c, 'heading') / 99 * 6 : setPiece === 'penalty' ? 22 + shotSkill / 99 * 6 : 17 + (shotSkill * 0.75 + this.skill(c, 'physical') * 0.25) / 99 * 13 + this.rng.normal(0, 1.5);
     const nerve = pressure < 3 && !setPiece ? 1 - (1 - this.skill(c, 'mentality') / 99) * 0.35 : 1;
     const precision = clamp((shotSkill / 99) * nerve, 0.1, 1);
-    const shotDist = dist(c.u, c.v, GOAL_U, GOAL_V);
     // Verteidiger im Schussweg blocken (Verteidigung + Stellungsspiel)
     if (!setPiece || setPiece === 'free_kick') {
       for (const bl of this.laneBlockers(t.side, c.u, c.v).slice(0, setPiece === 'free_kick' ? 1 : undefined)) {
@@ -2723,8 +2853,15 @@ export class MatchEngine {
     // Schütze gegen Torwart direkt verglichen: gleich stark = Lage-xG, Qualitätsvorsprung wirkt exponentiell
     // Torwart (45 %) und Abwehrqualität der gegnerischen Elf (55 %, Bedrängnis/Winkel) zusammen
     const resist = gkSkill * 0.45 + this.teamQuality(OTHER[t.side]).def * 0.55;
-    const pGoal = clamp(xg * Math.exp((shotSkill - resist) * Q_SHOT) * nerve * reactF, 0.004, 0.96);
-    const pOnTarget = clamp(Math.max(pGoal + 0.05, 0.12 + precision * 0.33 + xg * 0.45 - (pressure < 1.5 ? 0.06 : 0)), 0.1, 0.97);
+    // Distanzschuss: Torwart erreicht den Ball öfter (Reaktionszeit, Stellungsspiel), Platzierung und Sichtbehinderung dagegen
+    const screened = setPiece ? 0 : this.laneBlockers(t.side, c.u, c.v).length;
+    const reach = setPiece === 'penalty' ? 1 : keeperReach(shotDist, react, gkSkill, precision, screened);
+    // xG-Statistik: Lage und Bedrängnis, bei Distanzschüssen einschließlich der Reichweite des Torwarts
+    t.stats.xg += xg * reach; c.stats.xg += xg * reach;
+    const pGoal = clamp(xg * Math.exp((shotSkill - resist) * Q_SHOT) * nerve * reactF * reach, 0.004, 0.96);
+    // Auch klare Chancen pariert der Torwart in mindestens einem Viertel der Fälle, wenn sie aufs Tor kommen (statt fast
+    // immer daneben oder drin): Torwahrscheinlichkeit bleibt, das Verhältnis Fehlschuss/Parade verschiebt sich
+    const pOnTarget = clamp(Math.max(pGoal / 0.74, 0.12 + precision * 0.33 + xg * 0.45 - (pressure < 1.5 ? 0.06 : 0)), 0.1, 0.97);
     const pGoalGivenOn = clamp(pGoal / pOnTarget, 0.01, 0.99);
     const r = this.rng.next();
     const onTarget = r < pOnTarget;
@@ -2735,6 +2872,10 @@ export class MatchEngine {
     const wood = !onTarget && this.rng.next() < 0.05;
     const r2 = this.rng.next();
     const r3 = this.rng.next();
+    // Parade: sicher fangen (Fangsicherheit, lange Reaktionszeit, weicher Schuss), sonst abwehren – zur Seite ins Toraus
+    // (Ecke) oder als Abpraller ins Feld, auf den beide Teams reagieren
+    const pCatch = gk ? clamp(0.32 + (this.keeperSkill(gk, 'handling') - 60) / 110 + (react - 0.6) * 0.45 - (power - 20) / 45 + (header ? 0.12 : 0), 0.08, 0.85) : 0;
+    const saveKind: 'catch' | 'corner' | 'loose' = r2 < pCatch ? 'catch' : (r2 - pCatch) / Math.max(0.01, 1 - pCatch) < 0.55 ? 'corner' : 'loose';
     // Zielpunkt des Schusses (Flug sichtbar, Ergebnis steht beim Abschluss fest)
     const side = this.rng.next() < 0.5 ? -1 : 1;
     const [tu, tv, h] = goal ? [L + 0.6, GOAL_V + side * (1 + this.rng.next() * 2.4), header ? 1.2 : 0.8]
@@ -2746,7 +2887,7 @@ export class MatchEngine {
         t.stats.shotsOnTarget++; c.stats.shotsOnTarget++;
         t.stats.goals++; c.stats.goals++;
         if (assist) { const a = t.players.find((p) => p.input.id === assist); if (a) a.stats.assists++; }
-        const how = setPiece === 'penalty' ? ' (Elfmeter)' : setPiece === 'free_kick' ? ' (Freistoß)' : header ? ' (Kopfball)' : '';
+        const how = header ? ' (Kopfball)' : setPiece === 'penalty' ? ' (Elfmeter)' : setPiece === 'free_kick' ? ' (Freistoß)' : '';
         this.log({ type: 'goal', side: t.side, playerId: c.input.id, otherId: assist ?? undefined, xg: round2(xg), text: `TOR für ${t.input.shortName}! ${name}${how} – ${this.score[0]}:${this.score[1]}` });
         // Wiederanstoß wird protokolliert (Client beendet damit den Torjubel); Ablauf und Zufall unverändert
         this.stoppage(sec(6), () => { this.kickoff(dt.side); this.log({ type: 'kickoff', side: dt.side, text: 'Wiederanstoß' }); });
@@ -2756,9 +2897,9 @@ export class MatchEngine {
         t.stats.shotsOnTarget++; c.stats.shotsOnTarget++;
         if (gk) gk.stats.saves++;
         this.log({ type: 'save', side: t.side, playerId: c.input.id, otherId: gk?.input.id, xg: round2(xg), text: `${name} schießt – ${gk?.input.name ?? 'Abwehr'} pariert!` });
-        if (r2 < 0.32) { this.touch(gk, 'parry'); this.corner(t); return; }
-        // Abpraller ins Feld (statt Festhalten): Kampf um den zweiten Ball – Ecken bleiben unverändert
-        if (r2 < PARRY_LOOSE && gk) { this.touch(gk, 'parry'); this.parryLoose(gk, t, dt, tu, tv); return; }
+        if (gk && saveKind === 'corner') { this.touch(gk, 'parry'); this.corner(t); return; }
+        // Abpraller ins Feld: Kampf um den zweiten Ball
+        if (gk && saveKind === 'loose') { this.touch(gk, 'parry'); this.parryLoose(gk, t, dt, tu, tv); return; }
         if (gk) { this.touch(gk, 'save'); this.giveBall(gk, sec(STOP.keeperHold)); return; }
         this.stoppage(sec(2), () => this.kickoff(dt.side));
         return;
@@ -2772,7 +2913,7 @@ export class MatchEngine {
     const ticks = Math.max(2, Math.round(d / (power * VIS)));
     this.carrier = null;
     this.launch({ fromU: c.u, fromV: c.v, toU: tu, toV: tv, ticks, total: ticks, height: h, kind: 'shot', resolve: outcome }, c,
-      { kick: header ? 'header' : 'shot', target: gk, result: goal ? 'goal' : onTarget ? (r2 < 0.32 || (r2 < PARRY_LOOSE && gk) ? 'parry' : 'save') : wood ? 'post' : 'wide' });
+      { kick: header ? 'header' : 'shot', target: gk, result: goal ? 'goal' : onTarget ? (gk && saveKind !== 'catch' ? 'parry' : 'save') : wood ? 'post' : 'wide' });
   }
 
   /**
@@ -2804,46 +2945,134 @@ export class MatchEngine {
     } }, gk, { kick: 'parry' });
   }
 
-  private cross(c: LivePlayer, t: TeamState): void {
-    const dt = this.teams[OTHER[t.side]];
-    const box = this.onPitch(t.side).filter((p) => p !== c && p.slotPos !== 'GK' && ((p.u > L - 20 && Math.abs(p.v - GOAL_V) < 16) || (p.run?.kind === 'box' && p.run.u > L - 20)));
-    const defenders = this.onPitch(dt.side).filter((p) => p.slotPos !== 'GK' && p.u < 20);
+  private cross(c: LivePlayer, t: TeamState, dead = false): void {
     t.stats.passes++; c.stats.passes++;
-    const quality = this.skill(c, 'crossing') / 99;
-    const crossLow = t.adv.crossHeight === 'low';
-    const target = [...box].sort((a, b) => this.skill(b, crossLow ? 'shooting' : 'heading') - this.skill(a, crossLow ? 'shooting' : 'heading'))[0];
-    const fromU = c.u, fromV = c.v;
+    const crossLow = t.adv.crossHeight === 'low' || (t.adv.crossHeight === 'mixed' && this.rng.next() < 0.3);
     this.carrier = null;
-    const aim = target?.run?.kind === 'box' ? [target.run.u, target.run.v] : [L - 9, GOAL_V + this.rng.normal(0, 4)];
-    const cd = dist(fromU, fromV, aim[0]!, aim[1]!);
-    const ct = Math.max(5, Math.round(cd / ((crossLow ? 18 : 14) * VIS)));
-    this.launch({
-      fromU, fromV, toU: aim[0]!, toV: aim[1]!, ticks: ct, total: ct, height: crossLow ? 0.6 : 5, kind: 'cross',
-      resolve: () => {
-        const gk = this.keeper(dt);
-        const claimP = (crossLow ? 0.05 : 0.12) * (this.keeperSkill(gk, 'commandOfArea') / 70);
-        if (!target || this.rng.next() > 0.35 + quality * 0.4 + (t.adv.boxPresence - 2) * 0.06 - (box.length === 0 ? 1 : 0)) {
-          if (this.rng.next() < 0.25) { this.corner(t); return; }
-          const clr = defenders[0] ?? this.onPitch(dt.side)[0];
-          if (clr) this.giveBall(clr, Math.round(2 * TS), false, 'clear');
-          return;
+    const fromU = c.u, fromV = c.v;
+    this.aerialBall(c, t, crossLow ? 'low' : 'open', false, (tu, tv, h, then, target, result) => {
+      const cd = dist(fromU, fromV, tu, tv);
+      const ct = Math.max(5, Math.round(cd / ((h < 2 ? 18 : 14) * VIS)));
+      this.launch({ fromU, fromV, toU: tu, toV: tv, ticks: ct, total: ct, height: h, kind: 'cross', resolve: then }, c, { kick: 'cross', target, result });
+    }, dead);
+  }
+
+  /**
+   * Hereingabe in den Strafraum (Ecke oder Flanke aus dem Spiel). Ablauf am Ball, nicht ausgewürfelt im Voraus:
+   * 1. Zielpunkt: Lauf des Abnehmers (Flanke) bzw. Eckballvariante; Ungenauigkeit nach Flanken-/Eckenwert und Bedrängnis.
+   * 2. Der Abnehmer läuft während des Flugs zum Treffpunkt (flightRun), die Verteidiger stehen in ihren Zonen/am Mann.
+   * 3. Am Treffpunkt: Torwart fängt oder faustet erreichbare Bälle (Torraum, Strafraumbeherrschung), sonst Kopfballduell des
+   *    Angreifers gegen den nächsten Verteidiger (Abstand zum Ball, Kopfball, Physis, Sprungzeitpunkt). Gewinnt der Verteidiger,
+   *    klärt er – der Ball springt als zweiter Ball an den Strafraumrand. Gewinnt der Angreifer, folgt der Abschluss (Kopf bzw.
+   *    flach), den der Torwart halten kann.
+   * `routine`: Eckballvariante oder 'open' (hohe Flanke) / 'low' (flache Hereingabe).
+   */
+  private aerialBall(c: LivePlayer, t: TeamState, routine: string, corner: boolean,
+    send: (tu: number, tv: number, h: number, then: () => void, target: LivePlayer | null, result: FlightResult) => void, dead = false): void {
+    // Ruhender Ball (Ecke, Freistoßflanke): die Abwehr steht geordnet im Strafraum
+    const setp = corner || dead;
+    const dt = this.teams[OTHER[t.side]];
+    const low = routine === 'low';
+    const q = this.skill(c, corner ? 'corners' : 'crossing') / 99;
+    const box = this.onPitch(t.side).filter((p) => p !== c && p.slotPos !== 'GK' && ((p.u > L - 20 && Math.abs(p.v - GOAL_V) < 16) || ((p.run?.kind === 'box' || p.run?.kind === 'give_go') && p.run.u > L - 20)));
+    const near = c.v < GOAL_V ? -1 : 1; // Seite der Hereingabe
+    // Zielpunkt: Ecke nach Variante, Flanke in den Lauf des besten erreichbaren Abnehmers
+    const aimFor = (p: LivePlayer | null): [number, number] => {
+      if (corner) {
+        if (routine === 'near_post') return [L - 5.5, GOAL_V + near * 2.5];
+        if (routine === 'penalty_spot') return [L - 11, GOAL_V];
+        if (routine === 'far_post') return [L - 6.5, GOAL_V - near * 3.2];
+        return [L - 7.5, GOAL_V - near * 0.8];
+      }
+      if (p?.run && p.run.u > L - 20) return [clamp(p.run.u, L - 14, L - 4), clamp(p.run.v, GOAL_V - 9, GOAL_V + 9)];
+      return p ? [clamp(p.u + 2, L - 14, L - 4), clamp(p.v, GOAL_V - 9, GOAL_V + 9)] : [L - 9, GOAL_V];
+    };
+    const skillOf = (p: LivePlayer) => (low ? this.skill(p, 'shooting') : this.skill(p, 'heading')) + this.skill(p, 'physical') * 0.3;
+    const sorted = [...box].sort((a, b) => skillOf(b) - skillOf(a));
+    // Abnehmer: bei der Ecke der beste Kopfballspieler, bei der Flanke wer den Zielraum am besten erreicht
+    const target = corner ? sorted[0] ?? null : [...box].sort((a, b) => dist(a.u, a.v, ...aimFor(a)) / 3 - skillOf(a) / 30 - (dist(b.u, b.v, ...aimFor(b)) / 3 - skillOf(b) / 30))[0] ?? null;
+    const [au, av] = aimFor(target);
+    // Ungenauigkeit: schwächere Schützen und Bedrängnis streuen stärker (Flanke zu lang/kurz/zu nah ans Tor)
+    const pressure = corner ? 9 : this.nearestOpponent(c).d;
+    const err = (1.15 - q) * (corner ? 3 : 3.6) * (pressure < 2.5 ? 1.35 : 1);
+    const tu = clamp(au + this.rng.normal(0, err * 0.8), L - 16, L - 1.5), tv = clamp(av + this.rng.normal(0, err), GOAL_V - 15, GOAL_V + 15);
+    const h = low ? 0.5 : corner ? 6.5 : 4.5;
+    const gk = this.keeper(dt);
+    if (target) this.flightRun = { p: target, u: tu, v: tv };
+    send(tu, tv, h, () => {
+      this.flightRun = null;
+      const second = (from: LivePlayer, how: TouchKind) => this.secondBall(from, t, tu, tv, how);
+      // 1) Torwart: hohe Bälle in den Torraum bzw. bis ≈ 11 m, wenn er sie vor allen anderen erreicht
+      const toGoal = L - tu, central = Math.abs(tv - GOAL_V);
+      if (gk && !low && toGoal < 11 && central < 9) {
+        const com = this.keeperSkill(gk, 'commandOfArea');
+        const crowd = this.crowdAround(t.side, tu, tv, 2.5);
+        const pClaim = clamp(0.06 + (11 - toGoal) * 0.05 + (com - 60) / 180 - crowd * 0.04 + (1 - q) * 0.12, 0.02, 0.75);
+        if (this.rng.next() < pClaim) {
+          // sicher fangen (Fangsicherheit) oder wegfausten (zweiter Ball)
+          if (this.rng.next() < clamp(0.45 + (this.keeperSkill(gk, 'handling') - 60) / 100 - crowd * 0.08, 0.15, 0.85)) {
+            this.diagnostics[dt.side].gkClaims++;
+            this.touch(gk, 'catch'); this.giveBall(gk, sec(STOP.keeperHold), false, 'catch'); return;
+          }
+          this.diagnostics[dt.side].gkPunches++;
+          this.touch(gk, 'parry'); second(gk, 'clear'); return;
         }
-        if (gk && this.rng.next() < claimP) { this.giveBall(gk, Math.round(3 * TS), false, 'catch'); return; }
-        const marker = [...defenders].sort((a, b) => dist(L - a.u, W - a.v, target.u, target.v) - dist(L - b.u, W - b.v, target.u, target.v))[0];
-        const attH = this.skill(target, crossLow ? 'shooting' : 'heading') * 0.7 + this.skill(target, 'physical') * 0.3;
-        const defH = marker ? this.skill(marker, 'heading') * 0.6 + this.skill(marker, 'defending') * 0.4 : 20;
-        const reach = dist(target.u, target.v, aim[0]!, aim[1]!) < 5;
-        if (reach && this.rng.next() < sigmoid((attH - defH) / 12 - 0.2)) {
-          t.stats.passesCompleted++; c.stats.passesCompleted++;
-          this.lastPasser = { id: c.input.id, tick: this.tick };
-          this.setBallFrom(t.side, target.u, target.v);
-          this.shoot(target, t, expectedGoals(target.u, target.v, !crossLow) * 0.95, 2.5, !crossLow);
-        } else {
-          if (marker) { marker.stats.interceptions++; this.giveBall(marker, Math.round(2 * TS), false, 'clear'); }
-          else { const clr = this.nearestToPoint(dt.side, L - aim[0]!, W - aim[1]!); if (clr) this.giveBall(clr, Math.round(2 * TS), false, clr.slotPos === 'GK' ? 'catch' : 'clear'); }
-        }
-      },
-    }, c, { kick: 'cross', target: target ?? null });
+      }
+      // 2) Kopfballduell: Angreifer am Treffpunkt gegen den nächsten Verteidiger (tatsächliche Positionen)
+      const att = target && target.onPitch ? target : this.nearestToPoint(t.side, tu, tv);
+      const dA = att ? dist(att.u, att.v, tu, tv) : 99;
+      let def: LivePlayer | null = null; let dD = 99;
+      for (const p of this.onPitch(dt.side)) {
+        if (p.slotPos === 'GK') continue;
+        const [pu, pv] = this.posIn(p, t.side);
+        const d = dist(pu, pv, tu, tv);
+        if (d < dD) { dD = d; def = p; }
+      }
+      // Zweiter Verteidiger in Reichweite (Raumdeckung am Treffpunkt) stört den Kopfball zusätzlich
+      let helpers = 0;
+      if (setp) for (const p of this.onPitch(dt.side)) { if (p === def || p.slotPos === 'GK') continue; const [pu, pv] = this.posIn(p, t.side); if (dist(pu, pv, tu, tv) < 2.8) helpers++; }
+      if (!att || dA > 3.2) {
+        // Ball fliegt ins Leere: erster Verteidiger klärt, sonst Abstoß/zweiter Ball
+        if (def && dD < 5) { this.touch(def, low ? 'clear' : 'header'); second(def, 'clear'); }
+        else if (tu > L - 3 && gk) { this.touch(gk, 'catch'); this.giveBall(gk, sec(STOP.keeperHold), false, 'catch'); }
+        else if (def) { this.touch(def, 'clear'); second(def, 'clear'); }
+        else this.goalKick(dt.side);
+        return;
+      }
+      const sk = (p: LivePlayer, attacker: boolean) => (low ? this.skill(p, attacker ? 'shooting' : 'defending') : this.skill(p, 'heading')) * 0.65 + this.skill(p, 'physical') * 0.25 + this.skill(p, 'gameIntelligence') * 0.1;
+      // Wer näher am Ball ist, kommt eher dran (1 m ≈ ein deutlicher Vorteil); Verteidiger stehen torseitig und sehen den Ball
+      // Bei der Ecke stehen mehr Verteidiger im Strafraum, sie sind auf den Ball eingestellt (Raum-/Manndeckung)
+      const edge = (sk(att, true) - (def ? sk(def, false) : 20)) / 9 + (def ? clamp(dD - dA, -2.5, 2.5) * 0.65 : 2.5) - (setp ? 1.35 + Math.min(2, helpers) * 0.4 : 0.3) + q * 0.6;
+      if (def && this.rng.next() > sigmoid(edge)) {
+        def.stats.interceptions++;
+        this.touch(def, low ? 'clear' : 'header');
+        second(def, 'clear');
+        return;
+      }
+      // Angreifer kommt zum Abschluss: Kopfball (hoch) bzw. Direktabnahme (flach); Bedrängnis durch den Verteidiger
+      t.stats.passesCompleted++; c.stats.passesCompleted++;
+      this.lastPasser = { id: c.input.id, tick: this.tick };
+      if (dA > 0.6) this.snap(att, tu - 0.3, tv);
+      this.setBallFrom(t.side, tu, tv);
+      const press = def ? clamp(dD, 0.8, 6) : 6;
+      // Direktabnahme einer flachen Hereingabe ist schwerer als ein vorbereiteter Abschluss
+      const xgB = expectedGoals(tu, tv, !low) * (corner ? 0.2 : dead ? 0.3 : low ? 0.6 : 1);
+      this.shoot(att, t, xgB, press, !low, corner ? 'corner' : dead ? 'free_kick' : undefined);
+    }, target, 'ok');
+  }
+
+  /** Geklärter Ball (Kopfball/Abwehr/Faustabwehr) springt Richtung Strafraumrand: zweiter Ball, beide Teams laufen hin */
+  private secondBall(from: LivePlayer, att: TeamState, u: number, v: number, how: TouchKind): void {
+    // Rahmen des Angreifers: geklärt wird vom Tor weg, leicht zur Seite
+    const tu = clamp(u - 12 - this.rng.next() * 14, L - 34, L - 14);
+    const tv = clamp(v + this.rng.normal(0, 9), 4, W - 4);
+    const du = tu - u, dv = tv - v, n = Math.hypot(du, dv) || 1;
+    this.possession = att.side;
+    this.setBallFrom(att.side, u, v);
+    this.carrier = null;
+    // Tempo je Tick, Verzögerung so, dass der Ball etwa am Zielpunkt liegen bleibt
+    const v0 = clamp(n * 0.13, 1.4, 3.2);
+    this.rollOn(att.side, null, () => {}, du / n, dv / n, v0, (v0 * v0) / (2 * n), 'opp', { by: from, kind: how, target: null });
   }
 
   private corner(t: TeamState): void {
@@ -2884,31 +3113,7 @@ export class MatchEngine {
         else this.giveBall(taker, Math.round(2 * TS));
         return;
       }
-      const q = this.skill(taker, 'corners') / 99;
-      const box = this.onPitch(t.side).filter((p) => p !== taker && p.slotPos !== 'GK');
-      const header = [...box].sort((a, b) => this.skill(b, 'heading') + this.skill(b, 'physical') * 0.3 - this.skill(a, 'heading') - this.skill(a, 'physical') * 0.3)[0];
-      const zonal = dt.input.settings.defensive_set_piece;
-      const defBest = Math.max(...this.onPitch(dt.side).filter((p) => p.slotPos !== 'GK').map((p) => this.skill(p, 'heading')), 30);
-      const routineMod = routine === 'near_post' ? 1.0 : routine === 'far_post' ? 1.05 : 0.95;
-      const defMod = zonal === 'man' ? 0.95 : zonal === 'mixed' ? 0.97 : 1;
-      const pWin = clamp((0.2 + q * 0.25) * routineMod * defMod * (header ? sigmoid((this.skill(header, 'heading') - defBest) / 12) * 2 : 0), 0.05, 0.55);
-      if (header && this.rng.next() < pWin) {
-        const hu = routine === 'penalty_spot' ? L - 11 : L - 6 - this.rng.next() * 3;
-        const hv = routine === 'near_post' ? GOAL_V + (taker.v < 10 ? -2.5 : 2.5) : routine === 'far_post' ? GOAL_V + (taker.v < 10 ? 3 : -3) : GOAL_V;
-        this.flightRun = { p: header, u: hu, v: hv };
-        kick(hu, hv, 7, () => {
-          this.flightRun = null;
-          this.snap(header, hu, hv);
-          this.lastPasser = { id: taker.input.id, tick: this.tick };
-          this.setBallFrom(t.side, header.u, header.v);
-          this.shoot(header, t, expectedGoals(header.u, header.v, true) * 0.85, 1.4, true);
-        }, header);
-      } else {
-        const gk = this.keeper(dt);
-        const clr = this.rng.next() < 0.3 && gk ? gk : this.nearestToPoint(dt.side, 8, GOAL_V);
-        if (clr) { const [cu, cv] = this.posIn(clr, t.side); kick(cu, cv, 6, () => this.giveBall(clr, Math.round(2 * TS), false, clr === gk ? 'catch' : 'clear'), clr, 'clear'); }
-        else this.kickoff(dt.side);
-      }
+      this.aerialBall(taker, t, routine, true, (tu, tv, h, then, target, result) => kick(tu, tv, h, then, target, result));
     }, sp);
     placeBox();
   }
@@ -2924,7 +3129,7 @@ export class MatchEngine {
       this.shoot(taker, t, clamp(0.055 * (fk / 70) ** 1.4 * (25 / Math.max(16, dist(u, v, GOAL_U, GOAL_V))), 0.01, 0.15), 5, false, 'free_kick');
     } else {
       this.giveBall(taker, Math.round(1 * TS));
-      this.cross(taker, t);
+      this.cross(taker, t, true);
     }
   }
 

@@ -201,6 +201,27 @@ function matchView() {
     /** Uhr um ms weiter, Presenter pumpen; das nächste Bild rendert zu dieser Zeit */
     step(ms: number) { vclock.t += ms; introTick(vclock.t); lm.pump(); },
   };
+  // ?tape=<url>: aufgezeichnete Serverbilder (gleiche Partie, gleiche Ankunftszeiten) statt der lokalen Engine abspielen –
+  // für Vorher/Nachher-Vergleiche der Darstellung mit identischem Ablauf
+  const tapeUrl = q.get('tape');
+  if (tapeUrl) {
+    const tape = { frames: [] as Array<{ at: number; s: unknown; scene: number }>, events: [] as Array<{ tick: number }>, i: 0, ready: false, base: null as number | null };
+    void fetch(tapeUrl).then((r) => r.json()).then((j) => {
+      tape.frames = j.frames; tape.events = j.events ?? []; tape.ready = true;
+      const h = lm.source.history as unknown as Array<{ at: number; s: unknown; scene: number }>;
+      h.length = 0; h.push({ ...tape.frames[0]!, at: rec ? vclock.t : performance.now() }); tape.i = 1;
+    });
+    lm.pump = () => {
+      if (!tape.ready || lm.source.paused) return;
+      const now = rec ? vclock.t : performance.now();
+      if (tape.base === null) tape.base = now - tape.frames[0]!.at;
+      const h = lm.source.history as unknown as Array<{ at: number; s: { tick: number }; scene: number }>;
+      while (tape.i < tape.frames.length && tape.frames[tape.i]!.at + tape.base <= now) { const f = tape.frames[tape.i++]!; h.push({ ...f, at: f.at + tape.base } as never); }
+      const last = h[h.length - 1]?.s.tick ?? 0;
+      lm.events = tape.events.filter((e) => e.tick <= last) as never;
+    };
+    if (!rec) setInterval(() => lm.pump(), 25);
+  }
   (window as unknown as Record<string, unknown>).__m3d = { ready: true, handle, engine: lm.engine, source: lm.source, lm, rec: rec ? recApi : null, startIntro };
   const introParam = Number(q.get('intro') ?? 0);
   if (introParam > 0 && !rec) lm.source.paused = true;
