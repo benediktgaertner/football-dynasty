@@ -80,10 +80,29 @@ export class BallModel {
     return this.endHeight(prev);
   }
 
+  /** Endhöhe je Flug: wechselt sie im Flug (Annahme wird bekannt), wird über 4 Ticks übergeblendet */
+  private endZs = new Map<number, { from: number; to: number; at: number }>();
+  private endZ(f: FlightInfo, T: number): number {
+    const z = this.endHeight(f);
+    let e = this.endZs.get(f.id);
+    if (!e) { e = { from: z, to: z, at: T }; this.endZs.set(f.id, e); if (this.endZs.size > 64) this.endZs.delete(this.endZs.keys().next().value!); }
+    else if (Math.abs(e.to - z) > 1e-3) { const w = ease((T - e.at) / 4); e.from = e.from + (e.to - e.from) * w; e.to = z; e.at = T; }
+    return e.from + (e.to - e.from) * ease((T - e.at) / 4);
+  }
+
   /** Höhe am Flugende (Annahme): Kopfball-/Volleyhöhe bei Flanken, Brust bei hohen Pässen, sonst am Boden */
   private endHeight(f: FlightInfo): number {
     if (f.kind === 'shot') return f.result === 'wide' && f.h > 2 ? 2.9 : Math.min(2.1, Math.max(BALL_R, f.h));
-    if (f.kind === 'cross' || (f.kind === 'set_piece' && f.h > 2)) return f.h > 2 ? 1.9 : 0.45;
+    if (f.kind === 'cross' || (f.kind === 'set_piece' && f.h > 2)) {
+      // tatsächliche Annahme am Flugende, sobald bekannt (Vorlauf ≈ 0,8 s): Kopfball in Kopfhöhe, Volley/Annahme mit dem
+      // Fuß tief – sonst bliebe der Ball beim Weiterspielen in 1,9 m Höhe hängen und sänke erst im nächsten Pass ab
+      const nx = this.tl.nextFlightAfter(f.t1 - 0.5, 2);
+      if (nx && nx.t0 <= f.t1 + 2 && nx.id !== f.id) return nx.part === 'head' ? 1.9 : nx.kind === 'shot' ? 0.6 : 0.45;
+      for (const t of this.tl.touchesIn(f.t1 - 1, f.t1 + 1)) {
+        if (t.kind === 'control' || t.kind === 'intercept' || t.kind === 'tackle') return 0.45;
+      }
+      return f.h > 2 ? 1.9 : 0.45;
+    }
     return BALL_R;
   }
 
@@ -93,7 +112,7 @@ export class BallModel {
    * sobald geplant (weich eingeblendet), sonst Serverziel.
    */
   private end(f: FlightInfo, T: number): [number, number, number] {
-    const base: [number, number, number] = [f.to[0], f.to[1], this.endHeight(f)];
+    const base: [number, number, number] = [f.to[0], f.to[1], this.endZ(f, T)];
     // Tor: Ball fliegt bis ins Netz
     if (f.result === 'goal') { base[0] = f.to[0] > PL / 2 ? PL + 0.9 : -0.9; base[2] = Math.min(2.0, Math.max(0.25, f.h)); return base; }
     if (isPass(f)) return base;
@@ -133,7 +152,8 @@ export class BallModel {
       if (tau <= tl) {
         const u = tau / tl;
         const zEnd = bounce ? BALL_R : E[2];
-        z = S[2] + (zEnd - S[2]) * u + 4 * apex * u * (1 - u);
+        // Scheitel wie in der Simulation (Flughöhe über dem Rasen, nicht über der Verbindungslinie Abspiel–Kopfball)
+        z = S[2] + (zEnd - S[2]) * u + 4 * Math.max(0.3, apex - (S[2] + zEnd) / 2) * u * (1 - u);
       } else {
         const u = (tau - tl) / (1 - tl);
         z = BALL_R + 4 * apex * 0.07 * u * (1 - u);
