@@ -91,7 +91,7 @@ float fdN(vec2 p){ vec2 i = floor(p), f = fract(p); f = f*f*(3.0-2.0*f);
 }
 
 /** Spielfeldlinien als flache Geometrie (scharf in jeder Entfernung) */
-function lineGeometry(): THREE.BufferGeometry {
+export function lineGeometry(): THREE.BufferGeometry {
   const w = 0.12;
   const parts: THREE.BufferGeometry[] = [];
   const rect = (x0: number, y0: number, x1: number, y1: number) => {
@@ -133,7 +133,9 @@ function lineGeometry(): THREE.BufferGeometry {
     else arc(px, PW / 2, 9.15, -a, a);
     for (const cy of [0, PW]) {
       const cx = side ? PL : 0;
-      const start = side ? (cy ? 0 : -Math.PI / 2) : (cy ? Math.PI / 2 : Math.PI);
+      // Ringpunkt (cos a, sin a) landet nach rotateX(−90°) bei Platz (dx = cos a, dy = −sin a):
+      // der Viertelkreis muss jeweils ins Spielfeld zeigen (links dx > 0, rechts dx < 0; oben dy > 0, unten dy < 0)
+      const start = side ? (cy ? Math.PI / 2 : Math.PI) : (cy ? 0 : -Math.PI / 2);
       arc(cx, cy, 1, start, start + Math.PI / 2);
     }
   }

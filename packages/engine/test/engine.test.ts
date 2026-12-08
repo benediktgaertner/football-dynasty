@@ -78,8 +78,10 @@ describe('Match Engine', () => {
     const field = v.players.filter((p) => p.onPitch && p.position !== 'GK');
     // Halbzeit: Wechsel zählen kein Fenster
     while (e.tick < TICKS_PER_HALF) e.step();
+    // Fenster vorher (eine automatische Einwechslung nach Verletzung in Halbzeit 1 kann schon eines verbraucht haben)
+    const windowsBefore = e.teamView('home').subWindowsUsed;
     expect(e.applyCommand('home', { kind: 'sub', outId: field[0]!.id, inId: bench[0]!.id }).ok).toBe(true);
-    expect(e.teamView('home').subWindowsUsed).toBe(0);
+    expect(e.teamView('home').subWindowsUsed).toBe(windowsBefore);
     expect(e.applyCommand('home', { kind: 'sub', outId: bench[0]!.id, inId: field[0]!.id }).ok).toBe(false); // zurück verboten
     const used = [field[0]!.id];
     let ok = 1;

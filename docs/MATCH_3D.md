@@ -175,7 +175,41 @@ python3 scripts/blender/make_faces.py
   - Flanke: Bogen bis Kopfhöhe
   - Schuss: gestreckt
 - **Paraden:** Der Ball prallt an den Händen ab; Abpraller ins Feld werden als zweiter Ball ausgespielt.
-- **Dribbling:** Einzelkontakte im Laufrhythmus.
+- **Dribbling (`ball.ts`, `dribble()`, Dezember 2026):** Der Ball ist nicht am Fuß angeheftet, sondern rollt in Abschnitten von Berührung zu Berührung.
+  - Jeder Abschnitt beginnt am zuletzt gezeigten Ort und zur Zeit des letzten Bildes. Er endet vor dem Fuß, und zwar an der Stelle, an der der Spieler laut Serverbahn zum Ende des Abschnitts steht.
+  - Langsam (< 1,5 m/s): Berührungen alle 0,42 s, eng am Fuß. Laufen: alle 0,5 s. Sprint: alle 0,62 s, weiter vorgelegt, der Ball rollt dazwischen aus (Rollkurve mit Reibung).
+  - Die nächste Berührung kommt bevorzugt, wenn der starke Fuß in der Laufphase vorn ist.
+  - Vor einem Pass oder Schuss endet der letzte Abschnitt genau im Kontaktpunkt der Schuss- bzw. Passbewegung zum Kontakt-Tick. Der Flug beginnt dort ohne Versatz.
+  - Annahme aus der Luft: Die Höhe klingt im ersten Viertel des Abschnitts auf Bodenhöhe ab.
+
+### Ruckler: Ursachen und Messung (Dezember 2026)
+
+Messung mit `stutter.mjs`: dasselbe Server-Band (Tape m3d-1, 30 s bei 1×, 164 Serverbilder, simulierter Netz-Jitter), virtuelle Uhr, 60 Bilder/s. Gezählt wird jedes Bild, in dem das Balltempo unter 40 % bzw. über 190 % des Medians der 12 Nachbarbilder liegt, in der Welt und am Bildschirm.
+
+**Ursachen**
+- Der Dribbelball war starr an den Fuß gekoppelt und hüpfte mit Tempo, Drehung und Laufphase mit. Die Folge waren Stopper und Sprünge in fast jedem Laufzyklus.
+- Beim Übergang vom freien Ball zum Fuß sprang der Ball um bis zu 0,6 m an den Fuß (Tempoverhältnis im Übergangsbild im Median 32,8).
+- Vor dem Abspiel stand der Ball am Kontaktpunkt still, bis der Flug begann.
+- Nach der Ballannahme schnappte der Ball über das Abklingen des Versatzes an den Fuß.
+- Kein Ruckler sind dagegen Renderuhr und Flugbahnen: Die Uhr hat keine Sprünge, im Flug läuft der Ball nie rückwärts, und die Engine-Bahn ist stetig. Die 33 „Stillstände“ der Uhr sind die Bilder vor dem ersten Serverbild. Die gezählten Stopper bei Pässen und hohen Bällen liegen alle im Bild des Fußkontakts (τ < 0,03): Der Ball wechselt dort gewollt von Ruhe auf Flugtempo.
+
+**Ergebnis am Fuß (756 Bilder; Stocken/Sprung Welt, Stocken/Sprung Bildschirm)**
+
+| Kamera, Netz | vorher | nachher |
+|---|---|---|
+| TV-Kamera, Jitter | 36 / 14 / 39 / 16 | 21 / 1 / 17 / 2 |
+| feste Kamera, Jitter | 36 / 14 / 39 / 15 | 21 / 1 / 16 / 3 |
+| TV-Kamera, gebündelte Pakete | 29 / 14 / 31 / 15 | 21 / 3 / 15 / 3 |
+
+- Übergang vom freien Ball zum Fuß: Das Tempoverhältnis im Median sinkt von 32,8 auf 9,5. Der Höchstwert (≈ 6280) ist vorher wie nachher der gewollte Schnitt zum Anstoß nach dem Tor.
+- Bei Schnitt oder Neuaufstellung beginnt der Dribbelabschnitt direkt am Fuß. Ohne diese Regel rollte der Ball nach einem Tor in 0,5 s vom Tor zum Anstoßpunkt, und die Kamera schwenkte mit.
+- Die verbleibenden Stopper am Fuß liegen an Ballannahmen und Abspielen. Dort bremst der Ball gewollt ab, oder er wird angenommen.
+
+**Vergleichsvideo:** `vorher_pass_dribbling.mp4` / `nachher_pass_dribbling.mp4` (gleiches Tape ab Tick 180,5, 9 s, 30 Bilder/s, 960 × 540, TV-Kamera, 1×), aufgenommen mit `record3d.mjs --tape`.
+
+### Eckviertelkreise
+
+Die Viertelkreise an den Eckfahnen zeigten nach außen, weil `RingGeometry` nach `rotateX(−90°)` die Breite spiegelt (Ringpunkt (cos a, sin a) → Platz (dx = cos a, dy = −sin a)). Jetzt zeigen alle vier Bögen ins Feld. Abgesichert durch den Test `cornerArcs.test.ts`.
 
 ## Gangart: Sprint ohne Zappeln
 
@@ -567,5 +601,5 @@ zwei Manager. Heim klickt „Spiel starten“ und sieht die ganze Partie in der 
 - **Noch nicht genutzte Bewegungen:** Einwurf und Drehung mit Ball. Einwürfe werden als normaler Pass gezeigt.
 - **Bildrate:** Auf echter GPU und auf dem iPad ist sie noch nicht gemessen. Im Container (SwiftShader) regelt die Automatik die Überabtastung auf 1 herunter; die Schärfegewinne durch 1,5×/2× zeigen sich dort nur mit festem Faktor (`?pr=1.5`).
 - **Aufholläufe bei Szenenwechseln:** Versetzt der Server einzelne Spieler um bis zu 12 m (Einwurf, Freistoß), laufen sie in 0,6–2 s hin (Spitze ≈ 9 m/s). Das ist sichtbar schneller als der Rest, aber kein Sprung; weiter Versetzte werden geschnitten.
-- **Annahme:** Der Ball endet am Treffpunkt; der Annehmende macht den letzten Schritt (bis 2,5 m). Beim Übergang Flug → Fuß liegt der Abstand zwischen Ball und Fuß im Median bei 0,6 m (höchstens 1,1 m), der Fuß kommt in ≈ 0,2 s zum Ball.
+- **Annahme:** Der Ball endet am Treffpunkt; der Annehmende macht den letzten Schritt (bis 2,5 m). Seit dem Dribbelmodell rollt der Ball von dort in den ersten Abschnitt, statt an den Fuß zu springen. Steht der Annehmende, stoppt der Ball an der Annahme abrupt (Tempoverhältnis ≈ 0,1). So wirkt das Abtropfen, eine echte Abfederung ist noch nicht modelliert.
 - **Einstieg bei langsamem Laden:** Lädt die 3D-Ansicht länger als die Totale dauert (kurzer Einlauf ohne Hymne: 3–3,5 s), steigt sie direkt im Tunnel ein. Im Software-Rendering (SwiftShader) wurde die Totale deshalb teils verpasst (Volllauf 81.000: 3D-Bild nach 6,3 s, Einstieg im Tunnel); auf echter GPU nicht gemessen. Mit einer echten Vereinshymne (z. B. 90 s) dauert die Totale 7 s.

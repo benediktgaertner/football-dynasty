@@ -304,3 +304,84 @@ bleiben gleich.
 
 Tests: `npx vitest run --root packages/engine` (39 bestanden; 1. Liga gegen Zweitligameister 159/29/12),
 `apps/match-server` (26 bestanden, Spieldauer 300–360 s).
+
+## Update Dezember 2026 (6): Torentstehung, Abwehrverbund, Ecken und Torwart
+
+**Befund vorher (1200 Partien, Matrix aus 8 Stärkepaarungen × 6 Systemen × 6 Taktiken, Seeds `gc-i`):**
+- 44 % der Tore aus der Distanz, 24 % nach Standards, nur 31 % aus dem Strafraum.
+- Ursache: Der Abschluss kostete in `decide()` fast nichts (Verlustterm `here × 0,12`). `SHOT_DENSITY` 2,84 galt für jede Entfernung. Ein Schuss aus 24 m traf in 18 % der Fälle.
+- Abwehr: Die Innenverteidiger standen bis zu 21 m auseinander, weil `coverLane` sie zum Gegenspieler zog. Dadurch blieb die Mitte vor dem Strafraum offen.
+
+**Änderungen**
+- **Torchance je Entfernung.** `shotDensity(d)` liefert `SHOT_NEAR` 4,2 bis 14 m und `SHOT_FAR` 2,0 ab 27 m.
+- **Torwart bei Distanzschüssen.** `keeperReach` hängt von Reaktionszeit, Torwartwert, Platzierung und verdeckter Sicht ab.
+- **Paradenarten.** Der Torwart fängt den Ball, lenkt ihn zur Ecke ab oder lässt einen Abpraller ins Feld.
+- **Paraden bei klaren Chancen.** Auch klare Chancen, die aufs Tor kommen, werden zu mindestens 26 % pariert.
+- **Schussentscheidung.** `shotEstimate()` schätzt die Chance mit denselben Faktoren wie die Ausführung. Der Verlust wächst mit der Entfernung (`shotLoss`: 0,1 nah, bis 0,3 ab 28 m).
+- **Dribbling vor dem Strafraum.**
+  - Der erwartete Druck am Zielpunkt fließt in die Bewertung ein. Gegen einen geordneten Block (≥ 2 Gegner torseitig in 10 m) zählt nur die Lage, nicht der Abschluss danach.
+  - Wird der Ballführer zugestellt, entscheidet er sofort neu.
+- **Abwehr.**
+  - Die Kette wird enger, je näher der Ball dem eigenen Tor kommt (bis Faktor 0,8).
+  - Verteidiger übernehmen Gegenspieler in ihrer Zone, höchstens 7 m seitlich.
+  - Zentral vor dem Strafraum wird der Ballführer gestellt.
+  - Rückt ein Abwehrspieler heraus, sichert der nächste dahinter ab.
+  - Wer nach Ballverlust weit vor seiner Position steht, läuft zügig zurück.
+- **Angriff im letzten Drittel.**
+  - Das Mittelfeld rückt nach.
+  - Zentral: ein Läufer zwischen die Innenverteidiger, eine Anspielstation im Halbraum, Breite auf dem ballfernen Flügel und ein nachrückender Spieler an der Strafraumgrenze.
+  - Bei Flügelangriffen ist der Rückraum besetzt.
+  - Vor dem Strafraum gibt es Doppelpässe mit Lauf in den Strafraum.
+  - Von der Grundlinie wird flach in den Rückraum zurückgelegt.
+- **Flanke, Ecke und Freistoßflanke (`aerialBall`).**
+  - Der Torwart fängt oder faustet, wenn der Ball nah am Tor herunterkommt.
+  - Kopfballduell an den tatsächlichen Positionen. Bei ruhendem Ball ist die Abwehr geordnet; jeder weitere Verteidiger am Treffpunkt stört zusätzlich.
+  - Geklärte Bälle werden zum zweiten Ball (`secondBall`).
+- **Ecke.** Die Abwehr deckt im Raum (kurzer Pfosten, Fünfmeterraum, Elfmeterpunkt) und zusätzlich Mann gegen Mann.
+- **Fouls.** `FOUL_SCALE` sinkt auf 1,1 × 0,8. Weil das Spiel länger im letzten Drittel läuft, bleiben Fouls und Karten so auf dem bisherigen Stand.
+- **xG-Statistik.** Bei Distanzschüssen geht die Reichweite des Torwarts in die xG-Statistik ein.
+
+**Kategorien der Tore (Messwerkzeug `goalcat`)**
+- **Standard:** Tore direkt aus Ecke, Freistoß oder Elfmeter.
+  - Die Phase beginnt mit der Ausführung.
+  - Sie endet, sobald der Gegner den Ball kontrolliert, ein Angreifer ihn mehr als 25 m vor dem Tor kontrolliert, bei Anstoß oder Abstoß, spätestens nach 10 s.
+  - Abpraller und zweite Bälle innerhalb der Phase zählen als Standard.
+- **Sonst:** Der Ort des Abschlusses entscheidet über „im Strafraum“ oder „außerhalb“. Ein Kopfball nach einer Flanke aus dem Spiel zählt als „im Strafraum“.
+
+**Feinkalibrierung auf die Zielverteilung (≤ 10 % Standard, 15–20 % außerhalb, 60–70 % im Strafraum)**
+
+Nach den Änderungen oben lag der Strafraumanteil bei 74 %. Standards (6 %) waren zu selten: nur 1,5 Ecken und 0,06 Elfmeter je Partie.
+- **Ecken aus geklärten Hereingaben.** Wird eine Flanke, ein Rückpass oder eine Standardflanke innerhalb von 12 m vor dem Tor geklärt, geht der Ball mit 22–32 % Wahrscheinlichkeit ins Toraus (Torwart 25 %). Das ergibt 2,7 Ecken je Partie.
+- **Elfmeter.** Der Foulfaktor im Strafraum steigt von 0,2 auf 0,4 und ergibt 0,11 Elfmeter je Partie.
+- **Standards etwas gefährlicher.**
+  - Kopfballduell bei Standards: Abzug 1,05 statt 1,35.
+  - Direkter Freistoß: Grundwert 0,1 statt 0,055.
+- **Abschluss je Entfernung.**
+  - `SHOT_NEAR` 3,9 statt 4,2.
+  - `SHOT_FAR` 2,1 statt 2,0.
+  - Torwartreichweite bei Distanzschüssen: Faktor 1,75 statt 2,0. Weiterhin werden ≥ 71 % der Distanzschüsse aufs Tor pariert.
+
+**Ergebnis (gleiche Seeds `gc-0` bis `gc-1199`)**
+
+| | vorher | nach Umbau | nach Kalibrierung |
+|---|---|---|---|
+| Tore je Partie | 3,08 | 2,71 | 2,70 |
+| Standard: Tore / Abschlüsse je Partie / Verwertung | 24,4 % / 1,78 / 42 % | 6,3 % / 1,89 / 9 % | **9,5 %** / 2,46 / 10 % |
+| Außerhalb des Strafraums: Tore / Abschlüsse je Partie / Verwertung | 44,2 % / 12,6 / 10,8 % | 19,3 % / 3,86 / 13,5 % | **20,7 %** / 4,00 / 14,0 % |
+| Im Strafraum: Tore / Abschlüsse je Partie / Verwertung | 31,4 % / 1,36 / 71 % | 74,3 % / 2,97 / 68 % | **69,8 %** / 2,82 / 67 % |
+| Abschlüsse je Partie | 15,7 | 8,7 | 9,3 |
+| Ecken je Partie / Tore je Ecke | 1,5 / 19,2 % | 1,5 / 5,4 % | 2,7 / 4,2 % |
+| Distanzschüsse aufs Tor pariert | 71 % | 74 % | 71 % |
+
+Mit 2400 Partien (`gc-0` bis `gc-2399`) ergibt sich 9,9 / 20,4 / 69,6 % bei 2,76 Toren je Partie.
+
+**Balance-Kontrolle (`stat-<oh>-<oa>-i`, 800 Partien, Heimvorteil 0,01): nach Umbau → nach Kalibrierung**
+
+| | Tore | Fouls | Gelb | Heim/Remis/Auswärts | Tordifferenz |
+|---|---|---|---|---|---|
+| 72:72 | 2,36 → 2,37 | 7,9 → 7,9 | 2,75 → 2,73 | 44,5/30,0/25,5 → 46,1/28,8/25,1 | 0,35 → 0,41 |
+| 76:66 | 3,47 → 3,34 | 7,5 → 7,6 | 2,74 → 2,80 | 94,5/4,1/1,4 → 93,8/5,0/1,3 | 2,89 → 2,70 |
+
+- **Torniveau:** Es sinkt gegenüber vorher um etwa 12 %. Das liegt an zwei gewollten Änderungen: Distanzschüsse ohne Not fallen weg, und die Abwehr steht geordnet.
+- **Strafraum-Chancen:** Mehr Chancenqualität bringt kaum zusätzliche Tore, weil die Verwertung im Strafraum bereits bei 67 % liegt. Der Engpass ist die Zahl der Abschlüsse im Strafraum.
+- **Zentrale Durchmärsche:** Gemeint ist ein Lauf aus der eigenen Hälfte bis 22 m vor das Tor gegen eine geordnete Abwehr. Vorher waren es 0,03 je Partie, nachher 0,01, und jeder davon wurde unter Druck gesetzt. Konter gegen eine aufgerückte Kette bleiben möglich.

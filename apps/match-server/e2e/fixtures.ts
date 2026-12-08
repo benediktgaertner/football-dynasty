@@ -76,9 +76,9 @@ export const CASES: Record<string, Case> = {
   'walkout-full': { kind: 'league', homeHuman: true, awayHuman: false, anthem: false, choreo: 'show', fill: 1, style: 'arena' },
   // Großstadion ausverkauft (81.000, Typ 20), zwei Manager, Hymne und Choreo: Volllauf mit Live-Eingriffen beider Seiten
   'full-81k-mp': { kind: 'league', homeHuman: true, awayHuman: true, anthem: true, choreo: 'derby', capacity: 81000, fill: 1, design: { type: 20 } },
-  // Seeds mit frühem Tor (gesucht mit e2e/findGoalSeed.ts): Heimtor nach ≈ 38 s, Auswärtstor nach ≈ 28 s (Echtzeit, 10 Ticks/s)
+  // Seeds mit frühem Tor (gesucht mit e2e/findGoalSeed.ts): Heimtor nach ≈ 38 s, Auswärtstor nach ≈ 17 s (Echtzeit, 10 Ticks/s)
   'goal-home-ai': { kind: 'league', homeHuman: true, awayHuman: false, anthem: false, seed: 'goal-seed-10' },
-  'goal-away-ai': { kind: 'league', homeHuman: true, awayHuman: false, anthem: false, seed: 'goal-seed-25' },
+  'goal-away-ai': { kind: 'league', homeHuman: true, awayHuman: false, anthem: false, seed: 'goal-seed-1' },
 };
 
 export function makeBackend(): Backend {

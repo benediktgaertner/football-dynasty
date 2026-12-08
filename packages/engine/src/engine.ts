@@ -255,8 +255,8 @@ const SHOT_DENSITY = 2.45 * 1.16;
  * aus 24 m traf in 18 % der Fälle, ein Abschluss im Strafraum in 71 %. Jetzt: bis SHOT_NEAR_M gilt SHOT_NEAR, ab
  * SHOT_FAR_M gilt SHOT_FAR, dazwischen linear. Torverteilung und Kalibrierung: docs/BALANCING.md.
  */
-const SHOT_NEAR = 4.2;
-const SHOT_FAR = 2.0;
+const SHOT_NEAR = 3.9;
+const SHOT_FAR = 2.1;
 const SHOT_NEAR_M = 14;
 const SHOT_FAR_M = 27;
 const shotDensity = (d: number) => (d <= SHOT_NEAR_M ? SHOT_NEAR : d >= SHOT_FAR_M ? SHOT_FAR : SHOT_NEAR + ((SHOT_FAR - SHOT_NEAR) * (d - SHOT_NEAR_M)) / (SHOT_FAR_M - SHOT_NEAR_M));
@@ -265,7 +265,7 @@ const shotDensity = (d: number) => (d <= SHOT_NEAR_M ? SHOT_NEAR : d >= SHOT_FAR
  * unterwegs ist, desto öfter erreicht ihn der Torwart; Platzierung und verdeckte Sicht erschweren die Parade.
  */
 const keeperReach = (d: number, react: number, gkSkill: number, precision: number, screened: number) =>
-  d <= 16 ? 1 : clamp(1 - Math.max(0, react - 0.45) * 2.0 * (gkSkill / 70) * (1.2 - precision * 0.45) + Math.min(2, screened) * 0.07, 0.3, 1);
+  d <= 16 ? 1 : clamp(1 - Math.max(0, react - 0.45) * 1.75 * (gkSkill / 70) * (1.2 - precision * 0.45) + Math.min(2, screened) * 0.07, 0.3, 1);
 /**
  * Ein Abschluss gibt den Ball in aller Regel her (Abstoß, Torwartball). Nah am Tor ist der Abschluss der Zweck des Angriffs
  * (kaum Kosten), aus der Distanz verschenkt er einen Angriff, der noch besser werden könnte (bis SHOT_LOSS_FAR des aktuellen
@@ -1789,7 +1789,7 @@ export class MatchEngine {
     const chasing = opU < c.u - 0.5;
     // Rollentiefe (0 = Sturm, 1 = Abwehr aus der Aufstellung): defensive Spieler stehen häufiger im harten Zweikampf, Pressing-Stürmer eher selten
     const depth = clamp(1 - op.ay / 100, 0, 1);
-    let foulP = FOUL_SCALE * (0.22 + 0.4 * danger) * (chasing ? 1.5 : 0.8) * (0.3 + 1.4 * depth) * (0.65 + 0.7 * aggr) * (1 + 0.25 * desperation) * (0.85 + (ot.adv.tackling - 2) * 0.12) * frustrated * (inBox ? 0.2 : 1);
+    let foulP = FOUL_SCALE * (0.22 + 0.4 * danger) * (chasing ? 1.5 : 0.8) * (0.3 + 1.4 * depth) * (0.65 + 0.7 * aggr) * (1 + 0.25 * desperation) * (0.85 + (ot.adv.tackling - 2) * 0.12) * frustrated * (inBox ? 0.4 : 1);
     if (op.yellow === 1) foulP *= 0.6;
     if (this.rng.next() < foulP) { this.foul(op, c, cu, cv, { danger, aggr, desperation, lastMan, chasing }); return; }
     if (this.rng.next() < pWin) {
@@ -3001,7 +3001,13 @@ export class MatchEngine {
     if (target) this.flightRun = { p: target, u: tu, v: tv };
     send(tu, tv, h, () => {
       this.flightRun = null;
-      const second = (from: LivePlayer, how: TouchKind) => this.secondBall(from, t, tu, tv, how);
+      // Geklärt wird oft hinter die eigene Grundlinie: Flanken und Rückpässe, die unter Druck abgewehrt werden, bringen
+      // eine Ecke (wie im echten Spiel die häufigste Eckenquelle), sonst gibt es einen zweiten Ball
+      const second = (from: LivePlayer, how: TouchKind) => {
+        const pOut = from.slotPos === 'GK' ? 0.25 : low ? 0.32 : setp ? 0.22 : 0.3;
+        if (tu > L - 12 && this.rng.next() < pOut) { this.corner(t); return; }
+        this.secondBall(from, t, tu, tv, how);
+      };
       // 1) Torwart: hohe Bälle in den Torraum bzw. bis ≈ 11 m, wenn er sie vor allen anderen erreicht
       const toGoal = L - tu, central = Math.abs(tv - GOAL_V);
       if (gk && !low && toGoal < 11 && central < 9) {
@@ -3042,7 +3048,7 @@ export class MatchEngine {
       const sk = (p: LivePlayer, attacker: boolean) => (low ? this.skill(p, attacker ? 'shooting' : 'defending') : this.skill(p, 'heading')) * 0.65 + this.skill(p, 'physical') * 0.25 + this.skill(p, 'gameIntelligence') * 0.1;
       // Wer näher am Ball ist, kommt eher dran (1 m ≈ ein deutlicher Vorteil); Verteidiger stehen torseitig und sehen den Ball
       // Bei der Ecke stehen mehr Verteidiger im Strafraum, sie sind auf den Ball eingestellt (Raum-/Manndeckung)
-      const edge = (sk(att, true) - (def ? sk(def, false) : 20)) / 9 + (def ? clamp(dD - dA, -2.5, 2.5) * 0.65 : 2.5) - (setp ? 1.35 + Math.min(2, helpers) * 0.4 : 0.3) + q * 0.6;
+      const edge = (sk(att, true) - (def ? sk(def, false) : 20)) / 9 + (def ? clamp(dD - dA, -2.5, 2.5) * 0.65 : 2.5) - (setp ? 1.05 + Math.min(2, helpers) * 0.4 : 0.3) + q * 0.6;
       if (def && this.rng.next() > sigmoid(edge)) {
         def.stats.interceptions++;
         this.touch(def, low ? 'clear' : 'header');
@@ -3126,7 +3132,7 @@ export class MatchEngine {
     this.setBallFrom(t.side, u, v);
     if (this.rng.next() < 0.55) {
       const fk = this.skill(taker, 'freeKicks');
-      this.shoot(taker, t, clamp(0.055 * (fk / 70) ** 1.4 * (25 / Math.max(16, dist(u, v, GOAL_U, GOAL_V))), 0.01, 0.15), 5, false, 'free_kick');
+      this.shoot(taker, t, clamp(0.1 * (fk / 70) ** 1.4 * (25 / Math.max(16, dist(u, v, GOAL_U, GOAL_V))), 0.01, 0.15), 5, false, 'free_kick');
     } else {
       this.giveBall(taker, Math.round(1 * TS));
       this.cross(taker, t, true);
