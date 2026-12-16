@@ -17,6 +17,7 @@ import { BallModel } from './ball';
 import { Director } from './director';
 import { buildPlayer } from './playerModel';
 import { fanSetup } from './crowd';
+import { createPostFx, softwareRenderer } from './postfx';
 import { buildStadium, PL, PW } from './stadium';
 import { LEAD_TICKS, RenderClock, Timeline, type FrameSource } from './timeline';
 import { TvCamera, type TvInput } from './tvCamera';
@@ -29,6 +30,8 @@ export interface View3DStats {
   programs?: number;
   /** Bildschärfe: Renderauflösung (Pixel), Größe der Zeichenfläche (CSS-Pixel), Pixelfaktor, Gerätepixelfaktor */
   buffer?: [number, number]; css?: [number, number]; pixelRatio?: number; dpr?: number;
+  /** Glühen (Nachbearbeitung) aktiv */
+  fx?: boolean;
 }
 export interface View3DShown { tick: number; minute: number; phase: string; score: [number, number] }
 export interface View3DHandle {
@@ -137,6 +140,10 @@ export function MatchView3D({ source, teams, homeColor, awayColor, stadium, slow
       for (const mm of Array.isArray(m) ? m : m ? [m] : []) for (const v of Object.values(mm)) if (v instanceof THREE.Texture && v.anisotropy < aniso) { v.anisotropy = aniso; v.needsUpdate = true; }
     });
     sharpen(scene);
+    // Glühen der Flutlichter/LED: ?fx=0 bzw. reine Software-Grafik ⇒ direkt zeichnen (wie bisher); ?fx=1 erzwingt es.
+    // Bei dauerhaft niedriger Bildrate entfällt später nur das Glühen.
+    const fxParam = new URLSearchParams(window.location.search).get('fx');
+    const post = createPostFx(renderer, scene, cam, fxParam === '1' || (fxParam !== '0' && !softwareRenderer(renderer)));
     const tl = new Timeline(source);
     const clock = new RenderClock();
     const stats: View3DStats = { fps: 0, tick: 0, players: 0, drawCalls: 0, triangles: 0, lead: LEAD_TICKS, tps: 10, cuts: 0, ballCuts: 0, pixelRatio, dpr };
@@ -176,6 +183,7 @@ export function MatchView3D({ source, teams, homeColor, awayColor, stadium, slow
     const resize = () => {
       const w = el.clientWidth || 960, hh = el.clientHeight || 540;
       renderer.setSize(w, hh, false);
+      post.setSize(w, hh, pixelRatio);
       cam.aspect = w / hh;
       cam.updateProjectionMatrix();
       const b = renderer.getDrawingBufferSize(new THREE.Vector2());
@@ -327,21 +335,27 @@ export function MatchView3D({ source, teams, homeColor, awayColor, stadium, slow
         tl.sync();
         ensurePlayers();
         if (!precompiled && director && director.players.size > 0) {
-          precompiled = true; renderer.compile(scene, cam);
+          // Varianten für die Zwischenfläche der Nachbearbeitung (dort wird später gezeichnet)
+          precompiled = true; renderer.setRenderTarget(post.target); renderer.compile(scene, cam); renderer.setRenderTarget(null);
           scene.traverse((o) => {
             const m = (o as THREE.Mesh).material;
             for (const mm of Array.isArray(m) ? m : m ? [m] : []) for (const v of Object.values(mm)) if (v instanceof THREE.Texture) warm.add(v);
           });
           for (const t of stad.crowd.textures) warm.add(t);
         } else if (!warmDrawn && director) {
-          // einmal wirklich zeichnen (nur 1 Pixel, alle Spieler sichtbar): übersetzt auch Schatten- und Sondervarianten
+          // einmal wirklich zeichnen (alle Spieler sichtbar): übersetzt auch Schatten- und Sondervarianten
           warmDrawn = true;
           const shown: THREE.Object3D[] = [];
           for (const p of director.players.values()) if (!p.inst.root.visible) { p.inst.root.visible = true; shown.push(p.inst.root); }
-          renderer.setScissorTest(true);
-          renderer.setScissor(0, 0, 1, 1);
-          renderer.render(scene, cam);
-          renderer.setScissorTest(false);
+          // ganzer Durchlauf über die Nachbearbeitung in Briefmarkengröße (Fläche ist noch unsichtbar): übersetzt Szene,
+          // Glühen und Ausgabe, ohne die Seite zu blockieren; danach wieder volle Größe
+          if (post.target) { post.setSize(16, 9, 1); post.render(); resize(); }
+          else {
+            renderer.setScissorTest(true);
+            renderer.setScissor(0, 0, 1, 1);
+            renderer.render(scene, cam);
+            renderer.setScissorTest(false);
+          }
           for (const p of shown) p.visible = false;
         } else if (warm.size) {
           const t = warm.values().next().value!;
@@ -350,6 +364,7 @@ export function MatchView3D({ source, teams, homeColor, awayColor, stadium, slow
         }
         fpsN = 0; fpsT = now; // Bildrate erst ab dem ersten sichtbaren Bild messen
         stats.programs = renderer.info.programs?.length ?? 0;
+        stats.fx = post.enabled;
         return;
       }
       tl.sync();
@@ -404,7 +419,7 @@ export function MatchView3D({ source, teams, homeColor, awayColor, stadium, slow
       stad.crowd.update(now / 1000, dt, { walkout: wk && wnow < wk.endsAt ? { elapsedMs: wnow - w0, totalMs: wk.endsAt - w0 } : null, minute: shown?.s.minute ?? 0 });
       stad.cull(cam);
       h.probe.cam[0] = cam.position.x + PL / 2; h.probe.cam[1] = cam.position.z + PW / 2; h.probe.cam[2] = cam.position.y;
-      renderer.render(scene, cam);
+      post.render();
       fpsN++; fpsAcc += dt;
       if (now - fpsT > 1000) {
         stats.fps = Math.round(fpsN / ((now - fpsT) / 1000));
@@ -412,11 +427,14 @@ export function MatchView3D({ source, teams, homeColor, awayColor, stadium, slow
         if (prFixed === null && !h.now && !document.hidden) {
           slowSecs = stats.fps < 45 ? slowSecs + 1 : 0;
           if (slowSecs >= 2 && pixelRatio > 1) { pixelRatio = Math.max(1, pixelRatio - 0.25); renderer.setPixelRatio(pixelRatio); resize(); slowSecs = 0; }
+          // schon bei 1× und weiter zu langsam: Glühen abschalten (direktes Zeichnen)
+          else if (slowSecs >= 3 && post.enabled) { post.enabled = false; slowSecs = 0; }
         }
         fpsN = 0; fpsAcc = 0; fpsT = now;
         stats.drawCalls = renderer.info.render.calls;
         stats.triangles = renderer.info.render.triangles;
         stats.programs = renderer.info.programs?.length ?? 0;
+        stats.fx = post.enabled;
         stats.players = director ? [...director.players.values()].filter((p) => p.visible).length : 0;
         stats.tps = Math.round(clock.ticksPerSecond * 10) / 10;
       }
@@ -442,6 +460,7 @@ export function MatchView3D({ source, teams, homeColor, awayColor, stadium, slow
       if (director) for (const p of director.players.values()) { p.inst.dispose(); scene.remove(p.inst.root); }
       ball?.dispose();
       stad.dispose();
+      post.dispose();
       renderer.dispose();
       renderer.domElement.remove();
       if (handle) handle.current = null;

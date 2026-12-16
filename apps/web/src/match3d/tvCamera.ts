@@ -31,9 +31,9 @@ export interface TvPose { pos: [number, number, number]; look: [number, number, 
 /** Kamerastandort: Höhe über dem Rasen, Abstand hinter der Seitenlinie (Haupttribüne) */
 export const TV_HEIGHT = 21;
 export const TV_BACK = 27;
-/** Bildbreite (m) am Ball: Mittelfeld / Angriffsdrittel */
-export const SPAN_MID = 39;
-export const SPAN_FINAL = 32;
+/** Bildbreite (m) am Ball: Mittelfeld / Angriffsdrittel (weit wie die TV-Hauptkamera: Ränge und Flutlicht im Bild) */
+export const SPAN_MID = 48;
+export const SPAN_FINAL = 40;
 
 const clamp = (x: number, a: number, b: number) => Math.max(a, Math.min(b, x));
 const smoothstep = (a: number, b: number, x: number) => { const t = clamp((x - a) / (b - a), 0, 1); return t * t * (3 - 2 * t); };
@@ -78,7 +78,7 @@ export class TvCamera {
     if (inp.shot) {
       const sx = inp.shot.from[0], gx = inp.shot.goalX;
       fx = lerp(sx, gx, 0.55); fy = lerp(inp.shot.from[1], PW / 2, 0.5);
-      span = clamp(Math.abs(gx - sx) + 18, 30, 54);
+      span = clamp(Math.abs(gx - sx) + 22, 36, 60);
       dead = 0; omega = 2.6;
     }
     if (inp.focus) { fx = inp.focus.x; fy = inp.focus.y; span = inp.focus.span; dead = 0; omega = 1.6; }

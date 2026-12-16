@@ -5,6 +5,7 @@
  */
 import * as THREE from 'three';
 import type { StadiumDesign } from '../lib/matchClient';
+import { buildFloodlights, buildSky, skyColors } from './atmosphere';
 import { buildCrowd, type Crowd, type CrowdFans } from './crowd';
 import { CROWD_TILE_M, CROWD_TILE_ROWS } from './crowdPlan';
 import { resolveDesign, stadiumLayout, type ResolvedDesign, type StadiumLayout, type StandSection } from './stadiumLayout';
@@ -39,7 +40,8 @@ function grassMaterial(weather: string | null | undefined, d: ResolvedDesign): T
   const dark = weather === 'rain' || weather === 'heavy_rain' ? 0.82 : 1;
   // matt (kein Glanz unter flachem TV-Blickwinkel, der den Rasen ausbleicht)
   const mat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 1, metalness: 0 });
-  const g1 = new THREE.Color(d.grass), g2 = g1.clone().multiplyScalar(0.84);
+  // kräftige Mähstreifen wie im Fernsehbild (hell/dunkel je nach Mährichtung)
+  const g1 = new THREE.Color(d.grass).multiplyScalar(1.04), g2 = g1.clone().multiplyScalar(0.78);
   mat.onBeforeCompile = (sh) => {
     sh.uniforms.uDark = { value: dark };
     sh.uniforms.uG1 = { value: g1 };
@@ -68,6 +70,9 @@ float fdN(vec2 p){ vec2 i = floor(p), f = fract(p); f = f*f*(3.0-2.0*f);
   float px = length(fwidth(vWp.xz));
   float n = fdN(vWp.xz * 0.9) * 0.6 + mix(fdN(vWp.xz * 4.0), 0.5, clamp(px * 6.0 - 0.3, 0.0, 1.0)) * 0.4;
   vec3 g = mix(uG1, uG2, stripe) * (0.9 + 0.2 * n);
+  // TV-Farbgebung: satteres, etwas dunkleres Grün
+  float gl = dot(g, vec3(0.299, 0.587, 0.114));
+  g = mix(vec3(gl), g, 1.35) * 0.9;
   float wear = smoothstep(9.0, 2.0, abs(abs(vWp.x) - 50.0)) * smoothstep(9.0, 3.0, abs(vWp.z)) * 0.35;
   g = mix(g, vec3(0.30, 0.27, 0.17), wear * fdN(vWp.xz * 2.0));
   bool outside = abs(vWp.x) > 52.5 || abs(vWp.z) > 34.0;
@@ -75,7 +80,7 @@ float fdN(vec2 p){ vec2 i = floor(p), f = fract(p); f = f*f*(3.0-2.0*f);
   diffuseColor.rgb = g * uDark;
 }`);
   };
-  mat.customProgramCacheKey = () => 'fd-grass-v3';
+  mat.customProgramCacheKey = () => 'fd-grass-v4';
   return mat;
 }
 
@@ -397,7 +402,7 @@ export function buildStadium(scene: THREE.Scene, o: StadiumOptions): Stadium {
 
   // Werbebanden (4 m hinter den Seitenlinien, 6 m hinter den Torlinien; Lücke hinter den Toren)
   const adTex = tex(adTexture(d.accent, o.homeColor));
-  const adMat = new THREE.MeshStandardMaterial({ map: adTex, emissive: 0xffffff, emissiveMap: adTex, emissiveIntensity: 0.35, roughness: 0.6 });
+  const adMat = new THREE.MeshStandardMaterial({ map: adTex, emissive: 0xffffff, emissiveMap: adTex, emissiveIntensity: 1.0, roughness: 0.6 }); // LED-Bande: leuchtet im Flutlicht
   const boardGeo = (len: number) => {
     const g = new THREE.BoxGeometry(len, 0.9, 0.12);
     const uv = g.getAttribute('uv') as THREE.BufferAttribute;
@@ -414,12 +419,14 @@ export function buildStadium(scene: THREE.Scene, o: StadiumOptions): Stadium {
 
   // Tribünen nach Design und Kapazität (Form, Seiten, Höhe, Ränge)
   const fill = Math.max(0, Math.min(1, o.fill ?? 0.85));
-  const concrete = new THREE.MeshStandardMaterial({ color: d.stand, roughness: 0.9 });
+  // Ränge liegen am Abend im Schatten der Dächer: Beton und Zuschauer deutlich dunkler als der Rasen (Tiefe wie im TV-Bild)
+  const concrete = new THREE.MeshStandardMaterial({ color: new THREE.Color(d.stand).multiplyScalar(0.5), roughness: 0.9 });
   // Dach lichtdurchlässig (Polycarbonat): Ränge bleiben von oben sichtbar
-  const roofMat = new THREE.MeshStandardMaterial({ color: 0xc4cad0, roughness: 0.55, metalness: 0.15, side: THREE.DoubleSide, transparent: true, opacity: 0.78, depthWrite: false });
+  // am Abend dunkel (Untersicht im Schatten, Oberseite nur vom Himmel beleuchtet), leicht durchscheinend
+  const roofMat = new THREE.MeshStandardMaterial({ color: 0x3c434b, roughness: 0.6, metalness: 0.2, side: THREE.DoubleSide, transparent: true, opacity: 0.85, depthWrite: false });
   const fasciaMat = new THREE.MeshStandardMaterial({ color: d.accent, roughness: 0.6, side: THREE.DoubleSide });
   // Zuschauer: echte Auslastung, Gästeblock, Ultras, Fahnen, Banner, Choreo
-  const crowd = buildCrowd({ layout, capacity: o.capacity ?? layout.seats, fill, seat: d.seat, homeColor: o.homeColor, awayColor: o.awayColor, clubColors: d.club_colors, fans: o.fans ?? null, reduced: o.reduced });
+  const crowd = buildCrowd({ layout, capacity: o.capacity ?? layout.seats, fill, seat: d.seat, homeColor: o.homeColor, awayColor: o.awayColor, clubColors: d.club_colors, fans: o.fans ?? null, reduced: o.reduced, dim: 0.5 });
   group.add(crowd.group);
   const mainParts: THREE.Object3D[] = [];
   let mainTop = 0;
@@ -443,12 +450,14 @@ export function buildStadium(scene: THREE.Scene, o: StadiumOptions): Stadium {
   const apron = new THREE.Mesh(new THREE.PlaneGeometry(PL + ext, PW + ext), new THREE.MeshStandardMaterial({ color: 0x3a4044, roughness: 1 }));
   apron.rotation.x = -Math.PI / 2; apron.position.y = -0.02; group.add(apron);
 
-  // Licht: Himmel/Boden, Hauptlicht mit Schatten, leichtes Gegenlicht. Die Sonne steht schräg hinter der
-  // Fernsehkamera (links, ~45° hoch): Spieler von vorn beleuchtet und gut erkennbar, Schatten fallen sichtbar zur
-  // Gegengerade – das gibt Rasen und Spielern Tiefe. Etwas weniger Himmelslicht für mehr Kontrast.
-  const hemi = new THREE.HemisphereLight(0xdfe9f5, 0x2f3d22, o.weather === 'sunny' ? 0.95 : 0.85);
+  // Flutlicht am Abend (TV-Optik): Strahler an den Dachkanten, Hauptlicht schräg hinter der Fernsehkamera mit
+  // Schatten (Spieler von vorn hell, Schatten zur Gegengerade), drei schattenlose Strahlergruppen aus den
+  // anderen Richtungen (gleichmäßig hell wie unter echtem Flutlicht), wenig Himmelslicht ⇒ Tribünen dunkler als
+  // der Rasen. Himmelskuppel mit Verlauf, Dunst in der Ferne.
+  const sky = skyColors(o.weather);
+  const hemi = new THREE.HemisphereLight(0x9fb2cc, 0x22301c, o.weather === 'fog' ? 0.55 : 0.35);
   group.add(hemi);
-  const sun = new THREE.DirectionalLight(0xfff6e8, o.weather === 'sunny' ? 2.8 : o.weather === 'fog' ? 1.3 : 2.0);
+  const sun = new THREE.DirectionalLight(0xfff4e2, o.weather === 'fog' ? 1.4 : 1.95);
   sun.position.set(-48, 62, 46);
   sun.castShadow = true;
   sun.shadow.mapSize.set(2048, 2048);
@@ -457,13 +466,18 @@ export function buildStadium(scene: THREE.Scene, o: StadiumOptions): Stadium {
   sun.shadow.bias = -0.0004;
   sun.shadow.normalBias = 0.02;
   group.add(sun, sun.target);
-  const fillLight = new THREE.DirectionalLight(0xbfd2ff, 0.45);
-  fillLight.position.set(50, 40, -40);
-  group.add(fillLight);
+  for (const [x, y, z, i] of [[52, 55, 44, 0.4], [-50, 50, -42, 0.35], [50, 52, -44, 0.35]] as const) {
+    const l = new THREE.DirectionalLight(0xf2f4ff, i);
+    l.position.set(x, y, z);
+    group.add(l);
+  }
+  const lights = buildFloodlights(layout, o.weather);
+  group.add(lights.group);
+  mainParts.push(...lights.main);
+  group.add(buildSky(sky));
   scene.add(group);
-  scene.background = new THREE.Color(o.weather === 'fog' ? 0x8c949a : o.weather === 'sunny' ? 0x88b4e0 : 0x6f8396);
-  // leichte Luftperspektive: entfernte Tribünen minimal dunstig (Tiefe), Spielfeld unverändert
-  scene.fog = o.weather === 'fog' ? new THREE.Fog(0x8c949a, 40, 160) : new THREE.Fog((scene.background as THREE.Color).getHex(), 150, 520);
+  scene.background = new THREE.Color(sky.horizon);
+  scene.fog = o.weather === 'fog' ? new THREE.Fog(0x59626a, 45, 190) : new THREE.Fog(sky.horizon, 170, 560);
 
   return {
     group, sun, design: d, layout, crowd,
@@ -491,6 +505,7 @@ export function buildStadium(scene: THREE.Scene, o: StadiumOptions): Stadium {
       });
       for (const t of textures) t.dispose();
       sun.shadow.map?.dispose();
+      lights.dispose();
     },
   };
 }

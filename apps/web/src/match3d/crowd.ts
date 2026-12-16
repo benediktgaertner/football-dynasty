@@ -69,7 +69,8 @@ function personTexture(colors: string[], seat: string, seed: number): THREE.Canv
   const g = c.getContext('2d')!;
   g.fillStyle = seat; g.fillRect(0, 0, 512, 256);
   const rnd = rngOf(seed);
-  const shirts = [...colors, ...colors, ...colors, '#2b2b2b', '#e8e8e8', '#5a6470', '#1d3557', '#7a2e2e'];
+  // am Abend wenig grelles Weiß (flimmert aus der Ferne): gedeckte Jacken, Vereinsfarben überwiegen
+  const shirts = [...colors, ...colors, ...colors, '#222426', '#2f3338', '#a9adb2', '#4a525c', '#1d3557', '#5c2a2a'];
   for (let rc = 0; rc < CROWD_TILE_ROWS; rc++) {
     const tr = CROWD_TILE_ROWS - 1 - rc; // Reihe von unten (Texturkoordinate)
     const cw = 512 / CROWD_TILE_SEATS; // exakt wie im Shader (Platz = 1/85 der Kachel)
@@ -188,7 +189,7 @@ const SEAT_FRAG_HEAD = /* glsl */`
 uniform float uTime; uniform vec2 uExcite;
 uniform float uFill; uniform float uSpread; uniform float uSeed; uniform float uRows;
 uniform vec3 uLen; uniform vec4 uAway; uniform float uAwayFill; uniform vec4 uUltra; uniform vec3 uSeat;
-uniform sampler2D uAwayMap; uniform sampler2D uChoreoMap; uniform vec4 uChoreo; uniform vec4 uChoreoFx;
+uniform sampler2D uAwayMap; uniform sampler2D uChoreoMap; uniform vec4 uChoreo; uniform vec4 uChoreoFx; uniform float uDim;
 float fdH(vec2 p){ return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
 bool fdIn(vec4 sp, float f, float row){ return sp.x >= 0.0 && f >= sp.x && f <= sp.y && row >= sp.z && row < sp.w; }
 `;
@@ -235,7 +236,7 @@ const SEAT_FRAG_MAP = /* glsl */`
     float shade = flag ? 0.84 + 0.16 * sin(cuv.x * 38.0 + cuv.y * 6.0 + uTime * 1.7) : 0.88 + 0.22 * r;
     cc3 = mix(cc3, ch.rgb * shade, uChoreoFx.x * shown * card * ch.a);
   }
-  diffuseColor.rgb *= cc3;
+  diffuseColor.rgb *= cc3 * uDim;
 }
 `;
 
@@ -264,7 +265,8 @@ function flagGeometry(): THREE.BufferGeometry {
 }
 
 interface FlagSpec { design: Pick<FlagDesign, 'shape' | 'pattern' | 'colors' | 'text' | 'size'>; s: StandSection; f: number; row: number; side: 0 | 1; group: string }
-const FLAG_W: Record<FlagDesign['size'], number> = { s: 1.1, m: 1.5, l: 2.0 };
+// groß genug, dass die Kurven auch aus der TV-Totale als wehende Fahnen lesbar sind
+const FLAG_W: Record<FlagDesign['size'], number> = { s: 1.5, m: 2.1, l: 2.8 };
 
 // ------------------------------------------------------------------ Banner (ein Atlas, ein Zeichenaufruf)
 interface BannerSpec { text: string; colors: string[]; s: StandSection; f0: number; f1: number; h: number; group: string }
@@ -297,6 +299,8 @@ export interface CrowdOptions {
   homeColor: string; awayColor: string; clubColors: boolean;
   fans?: CrowdFans | null;
   reduced?: boolean;
+  /** Helligkeit der Ränge (Abend unter Dach < 1) */
+  dim?: number;
 }
 
 export function buildCrowd(o: CrowdOptions): Crowd {
@@ -308,7 +312,7 @@ export function buildCrowd(o: CrowdOptions): Crowd {
   const disposables: Array<{ dispose(): void }> = [];
   const group = new THREE.Group();
   group.name = 'crowd';
-  const shared = { uTime: { value: 0 }, uExcite: { value: new THREE.Vector2(0.1, 0.1) } };
+  const shared = { uTime: { value: 0 }, uExcite: { value: new THREE.Vector2(0.1, 0.1) }, uDim: { value: o.dim ?? 1 } };
 
   const hc = fans?.homeColors ?? [o.homeColor, '#ffffff'];
   const ac = fans?.awayColors ?? [o.awayColor, '#ffffff'];
@@ -608,6 +612,43 @@ objectNormal.xy = fdRot(objectNormal.xy, fdA);`)
     group.add(mesh);
   }
 
+  // ---------------- Rauch in Vereinsfarbe über dem Ultra-Block (Einlauf, nach Heimtoren stärker)
+  const smoke: Array<{ sp: THREE.Sprite; base: THREE.Vector3; ph: number; size: number }> = [];
+  let smokeMat: THREE.SpriteMaterial | null = null;
+  {
+    const us = plan.ultras ? layout.sections.find((s) => s.id === plan.ultras!.section) ?? null : null;
+    if (us && plan.ultras && o.fill > 0.3) {
+      const c = document.createElement('canvas');
+      c.width = c.height = 128;
+      const g = c.getContext('2d')!;
+      const r = rngOf(4711);
+      for (let k = 0; k < 9; k++) {
+        const x = 34 + r() * 60, y = 34 + r() * 60, rad = 24 + r() * 30;
+        const gr = g.createRadialGradient(x, y, 0, x, y, rad);
+        gr.addColorStop(0, 'rgba(255,255,255,0.55)'); gr.addColorStop(1, 'rgba(255,255,255,0)');
+        g.fillStyle = gr; g.fillRect(0, 0, 128, 128);
+      }
+      const tex = new THREE.CanvasTexture(c);
+      tex.colorSpace = THREE.SRGBColorSpace;
+      textures.push(tex);
+      const tint = new THREE.Color(hc[0]).lerp(new THREE.Color('#ffffff'), 0.35);
+      smokeMat = new THREE.SpriteMaterial({ map: tex, color: tint, transparent: true, depthWrite: false, opacity: 0, fog: true });
+      disposables.push(smokeMat);
+      const sp = plan.ultras.span, n = 7;
+      for (let i = 0; i < n; i++) {
+        const f = sp.f0 + (sp.f1 - sp.f0) * ((i + 0.5) / n);
+        const p = seatPoint(us, f, Math.min(us.rows - 1, 3 + (i % 3) * 4));
+        const sprite = new THREE.Sprite(smokeMat);
+        const base = new THREE.Vector3(p.x - PL / 2, p.h + 1.5, p.y - PW / 2);
+        sprite.position.copy(base);
+        sprite.renderOrder = 6;
+        sprite.name = 'crowd:smoke';
+        group.add(sprite);
+        smoke.push({ sp: sprite, base, ph: i * 0.37, size: 6 + (i % 3) * 2.5 });
+      }
+    }
+  }
+
   const stats: CrowdStats = {
     attendance: plan.attendance, occupied: plan.occupied, soldOut: plan.soldOut,
     away: plan.away, ultras: plan.ultras, home: plan.home,
@@ -644,6 +685,17 @@ objectNormal.xy = fdRot(objectNormal.xy, fdA);`)
       mood.home = Math.max(baseH * quietH, mood.goalHome);
       mood.away = Math.max(baseA * quietA, mood.goalAway);
       shared.uExcite.value.set(mood.home, mood.away);
+      if (smokeMat) {
+        // ständig ein leichter Schleier, im Einlauf und nach Heimtoren dichter; steigt langsam auf und verweht
+        const k = Math.max(walk ? 0.45 : 0.12, mood.goalHome * 0.6);
+        smokeMat.opacity += (k - smokeMat.opacity) * Math.min(1, dt * 1.5);
+        const tt = o.reduced ? 0 : t;
+        for (const s of smoke) {
+          const c = (tt * 0.07 + s.ph) % 1;
+          s.sp.position.set(s.base.x + Math.sin(tt * 0.2 + s.ph * 9) * 1.5 + c * 3, s.base.y + c * 9, s.base.z);
+          s.sp.scale.setScalar(s.size * (0.7 + c * 0.9));
+        }
+      }
 
       // Choreo: Szene im Einlauf (gleiche Zeitachse wie 2D), danach letzte Szene zu Spielbeginn und nach der Pause
       const visible = new Set<string>(persistent);
