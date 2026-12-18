@@ -78,8 +78,10 @@ describe('Match Engine', () => {
     const field = v.players.filter((p) => p.onPitch && p.position !== 'GK');
     // Halbzeit: Wechsel zählen kein Fenster
     while (e.tick < TICKS_PER_HALF) e.step();
+    // Fenster vorher (eine automatische Einwechslung nach Verletzung in Halbzeit 1 kann schon eines verbraucht haben)
+    const windowsBefore = e.teamView('home').subWindowsUsed;
     expect(e.applyCommand('home', { kind: 'sub', outId: field[0]!.id, inId: bench[0]!.id }).ok).toBe(true);
-    expect(e.teamView('home').subWindowsUsed).toBe(0);
+    expect(e.teamView('home').subWindowsUsed).toBe(windowsBefore);
     expect(e.applyCommand('home', { kind: 'sub', outId: bench[0]!.id, inId: field[0]!.id }).ok).toBe(false); // zurück verboten
     const used = [field[0]!.id];
     let ok = 1;
@@ -127,7 +129,8 @@ describe('Match Engine', () => {
 
   it('Kalibrierung: realistische Tore, stärkeres Team gewinnt häufiger, Heimvorteil', () => {
     let goals = 0, strong = 0, home = 0, away = 0;
-    const n = 30;
+    // 60 Partien: Bei 30 schwankt Heim/Auswärts zu stark (Seeds c0–c29 seit dem Passflug 8:14, über 330 Seeds 162:80)
+    const n = 60;
     for (let i = 0; i < n; i++) {
       const eq = simulate({ seed: `c${i}`, home: buildTestTeam(`hc${i}`, 70), away: buildTestTeam(`ac${i}`, 70), homeAdvantage: 0.01 });
       goals += eq.score[0] + eq.score[1];

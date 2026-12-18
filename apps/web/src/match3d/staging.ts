@@ -410,9 +410,15 @@ export class Staging {
     if (!pv || !po) return;
     const vv = this.tl.playerVel(vic, f, [0, 0]);
     const run = Math.hypot(vv[0], vv[1]) > 0.5 ? yawTo(vv[0], vv[1]) : yawTo(pv[0] - po[0], pv[1] - po[1]);
-    // Täter: Grätsche (hart, im Lauf) bzw. Zweikampf im Stand, Kontakt genau im Foul-Tick
+    // Täter: Zweikampf im Stand; Grätsche nur, wenn er dem Gegner im vollen Lauf von hinten nachsetzt und hart einsteigt
+    // (Rot, Karte mit Verletzung) – Kontakt genau im Foul-Tick
     const toVic = yawTo(pv[0] - po[0], pv[1] - po[1]);
-    schedule({ id: off, key: `foul${f}o`, clip: hard && h % 3 !== 0 ? 'Soccer_Tackle' : 'Soccer_Tackle_1', startTick: f, contact: true, yaw: toVic });
+    const vo = this.tl.playerVel(off, f, [0, 0]);
+    const vs = Math.hypot(vv[0], vv[1]);
+    const fromBehind = vs > 0.5 && ((po[0] - pv[0]) * vv[0] + (po[1] - pv[1]) * vv[1]) / vs < -0.3;
+    const red = events.some((x) => near(x) && x.type === 'red' && x.playerId === off);
+    const slideIn = (red || (card && injury)) && fromBehind && Math.hypot(vo[0], vo[1]) > 3.5;
+    schedule({ id: off, key: `foul${f}o`, clip: slideIn ? 'Soccer_Tackle' : 'Soccer_Tackle_1', startTick: f, contact: true, yaw: toVic });
     if (!fall) {
       // Stolpern: kurzer Ausfallschritt, dann weiter
       schedule({ id: vic, key: `foul${f}v`, clip: 'Soccer_Trip', startTick: f - 1, exitT: 0.34, weight: 0.7, yaw: run });

@@ -218,9 +218,15 @@ function cr(p0: number, p1: number, p2: number, p3: number, t: number): number {
  * Renderuhr in Ticks: läuft LEAD_TICKS hinter dem neuesten Bild, im gemessenen Server-Tempo.
  * Pausen (Halbzeit, Torjubel) halten die Uhr an, weil keine neuen Bilder kommen.
  */
+/** Glättung des Abspieltempos (ms) */
+const CLOCK_SMOOTH_MS = 250;
+
 export class RenderClock {
   tick = -1;
   private rate = 0.01; // Ticks je ms
+  /** tatsächliches Abspieltempo (Ticks je ms): folgt dem Sollwert weich, damit Flugkurven bei unregelmäßig eintreffenden
+   *  Serverbildern nicht bei jedem Bild knicken (Tempo sprang je Bild um bis zu ±15 %) */
+  private speed = -1;
   private lastNow = 0;
   /** Zeitlupe (z. B. 0,5) – nur lokal, holt danach wieder auf */
   slow = 1;
@@ -257,7 +263,11 @@ export class RenderClock {
     // erst bei großem Vorsprung (nach einer Pause) warten – nie rückwärts springen
     let gain = err >= 0 ? Math.min(3, 1 + err * 0.15) : Math.max(0, 1 + err * 0.2);
     if (this.slow < 0.999) gain = Math.min(gain, 1); // Zeitlupe wirkt voll, aufgeholt wird danach
-    this.tick += step * gain;
+    // Sollgeschwindigkeit weich annehmen (≈ 0,25 s); großer Rückstand (> 3 Ticks) wird sofort aufgeholt
+    const want = this.rate * this.slow * gain;
+    if (this.speed < 0 || Math.abs(err) > 3) this.speed = want;
+    else this.speed += (want - this.speed) * (1 - Math.exp(-dt / CLOCK_SMOOTH_MS));
+    this.tick += dt * this.speed;
     this.tick = Math.min(this.tick, last.s.tick + Math.min(ext, 0.5)); // nicht über das neueste Bild hinaus
     return this.tick;
   }

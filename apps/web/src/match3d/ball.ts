@@ -8,14 +8,17 @@
  */
 import * as THREE from 'three';
 import type { FlightInfo } from '../lib/matchClient';
-import type { Director } from './director';
+import type { Director, PlayerCtl } from './director';
 import type { Timeline } from './timeline';
 import { TICK_S } from './timeline';
 import { PL, PW } from './stadium';
+import { loftZ, rollFrac } from '@fd/shared';
 
 export const BALL_R = 0.11;
 
 const ease = (x: number) => (x <= 0 ? 0 : x >= 1 ? 1 : x * x * (3 - 2 * x));
+/** Abspiel zu einem Mitspieler (kein Schuss, keine Flanke/Standard): Ballweg kommt vollständig vom Server */
+const isPass = (f: FlightInfo) => f.kind === 'ground' || f.kind === 'through' || f.kind === 'lofted';
 
 export interface BallState { p: [number, number, number]; mode: 'flight' | 'feet' | 'hands' | 'loose'; flight: FlightInfo | null }
 
@@ -26,6 +29,16 @@ export class BallModel {
   private lastMode: BallState['mode'] = 'loose';
   private lastP: [number, number, number] = [PL / 2, PW / 2, BALL_R];
   private startCache = new Map<number, [number, number, number]>();
+  /**
+   * Ballführung als Folge von Ballkontakten: jeder Kontakt spielt den Ball vom tatsächlichen Ort (Flugende, letzter
+   * Kontakt, freier Ball) zu dem Punkt vor dem Fuß, an dem der Spieler ihn beim nächsten Kontakt wieder erreicht
+   * (vorhergesagte Serverposition). Dazwischen rollt der Ball mit Reibung (schnell vom Fuß weg, dann langsamer).
+   * Langsam: kurze, enge Kontakte; im Sprint wird der Ball weiter vorgelegt und rollt frei. Das letzte Stück vor einem
+   * Abspiel endet im Kontaktpunkt der Schussbewegung.
+   */
+  private drib: { id: string; t0: number; t1: number; from: [number, number, number]; to: [number, number, number]; r: number; kick: number } | null = null;
+  private readonly tmpA: [number, number] = [0, 0];
+  private readonly tmpB: [number, number] = [0, 0];
   readonly mesh: THREE.Mesh;
   /** Bodenschatten direkt unter dem Ball: kleiner und blasser, je höher der Ball ist (Höhe und Flugrichtung lesbar) */
   readonly shadow: THREE.Mesh;
@@ -67,18 +80,42 @@ export class BallModel {
     return this.endHeight(prev);
   }
 
+  /** Endhöhe je Flug: wechselt sie im Flug (Annahme wird bekannt), wird über 4 Ticks übergeblendet */
+  private endZs = new Map<number, { from: number; to: number; at: number }>();
+  private endZ(f: FlightInfo, T: number): number {
+    const z = this.endHeight(f);
+    let e = this.endZs.get(f.id);
+    if (!e) { e = { from: z, to: z, at: T }; this.endZs.set(f.id, e); if (this.endZs.size > 64) this.endZs.delete(this.endZs.keys().next().value!); }
+    else if (Math.abs(e.to - z) > 1e-3) { const w = ease((T - e.at) / 4); e.from = e.from + (e.to - e.from) * w; e.to = z; e.at = T; }
+    return e.from + (e.to - e.from) * ease((T - e.at) / 4);
+  }
+
   /** Höhe am Flugende (Annahme): Kopfball-/Volleyhöhe bei Flanken, Brust bei hohen Pässen, sonst am Boden */
   private endHeight(f: FlightInfo): number {
     if (f.kind === 'shot') return f.result === 'wide' && f.h > 2 ? 2.9 : Math.min(2.1, Math.max(BALL_R, f.h));
-    if (f.kind === 'cross' || (f.kind === 'set_piece' && f.h > 2)) return f.h > 2 ? 1.9 : 0.45;
+    if (f.kind === 'cross' || (f.kind === 'set_piece' && f.h > 2)) {
+      // tatsächliche Annahme am Flugende, sobald bekannt (Vorlauf ≈ 0,8 s): Kopfball in Kopfhöhe, Volley/Annahme mit dem
+      // Fuß tief – sonst bliebe der Ball beim Weiterspielen in 1,9 m Höhe hängen und sänke erst im nächsten Pass ab
+      const nx = this.tl.nextFlightAfter(f.t1 - 0.5, 2);
+      if (nx && nx.t0 <= f.t1 + 2 && nx.id !== f.id) return nx.part === 'head' ? 1.9 : nx.kind === 'shot' ? 0.6 : 0.45;
+      for (const t of this.tl.touchesIn(f.t1 - 1, f.t1 + 1)) {
+        if (t.kind === 'control' || t.kind === 'intercept' || t.kind === 'tackle') return 0.45;
+      }
+      return f.h > 2 ? 1.9 : 0.45;
+    }
     return BALL_R;
   }
 
-  /** Endpunkt: Kontaktpunkt des Annehmenden/Torwarts, sobald geplant (weich eingeblendet), sonst Serverziel */
+  /**
+   * Endpunkt: bei Pässen fest das Serverziel (dort trifft der Ball den Annehmenden bzw. wird abgefangen – der Ball läuft auf
+   * seiner Linie, der Spieler kommt zum Ball). Schüsse, Flanken, Standards: Kontaktpunkt des Torwarts/Kopfballspielers,
+   * sobald geplant (weich eingeblendet), sonst Serverziel.
+   */
   private end(f: FlightInfo, T: number): [number, number, number] {
-    const base: [number, number, number] = [f.to[0], f.to[1], this.endHeight(f)];
+    const base: [number, number, number] = [f.to[0], f.to[1], this.endZ(f, T)];
     // Tor: Ball fliegt bis ins Netz
     if (f.result === 'goal') { base[0] = f.to[0] > PL / 2 ? PL + 0.9 : -0.9; base[2] = Math.min(2.0, Math.max(0.25, f.h)); return base; }
+    if (isPass(f)) return base;
     const c = this.dir.catchPoint(f.id);
     if (!c) return base;
     const w = ease((T - c.known) / 4);
@@ -98,6 +135,14 @@ export class BallModel {
       fx = tau * (1.08 - 0.08 * tau);
       const arc = f.part === 'head' ? 0.25 : Math.min(1.2, Math.max(0.1, (f.h > 2 ? 1.6 : 0.35) * Tsec));
       z = S[2] + (E[2] - S[2]) * tau + 4 * arc * tau * (1 - tau);
+    } else if (isPass(f) && f.land !== undefined) {
+      // hoher Pass (Server-Ballweg): Bogen bis zur Landung, kleiner Aufsetzer, rollt dem Empfänger entgegen
+      fx = rollFrac(tau, f.r ?? 1);
+      z = loftZ(tau, Math.max(f.h, 1.2), f.land, BALL_R) + (S[2] - BALL_R) * Math.max(0, 1 - tau / Math.max(0.05, f.land));
+    } else if (isPass(f) && f.r !== undefined && f.h <= 0.6) {
+      // flacher Pass (Server-Ballweg): Tempo vom Fußkontakt, gleichmäßige Reibung – identisch mit der Simulation
+      fx = rollFrac(tau, f.r);
+      z = BALL_R + (S[2] - BALL_R) * Math.max(0, 1 - tau * 6);
     } else if (f.h > 1.8 || f.kind === 'cross' || f.kind === 'lofted') {
       // hoher Ball: Parabel; lange Bälle ohne Kopfball-/Brustannahme setzen kurz vor dem Ziel auf und rollen aus
       const apex = Math.max(f.h, 1.2);
@@ -107,19 +152,19 @@ export class BallModel {
       if (tau <= tl) {
         const u = tau / tl;
         const zEnd = bounce ? BALL_R : E[2];
-        z = S[2] + (zEnd - S[2]) * u + 4 * apex * u * (1 - u);
+        // Scheitel wie in der Simulation (Flughöhe über dem Rasen, nicht über der Verbindungslinie Abspiel–Kopfball)
+        z = S[2] + (zEnd - S[2]) * u + 4 * Math.max(0.3, apex - (S[2] + zEnd) / 2) * u * (1 - u);
       } else {
         const u = (tau - tl) / (1 - tl);
         z = BALL_R + 4 * apex * 0.07 * u * (1 - u);
       }
     } else if (f.h > 0.6) {
-      // halbhoch gespielter Ball (scharf, flach über den Rasen)
-      fx = tau * (1.12 - 0.12 * tau);
+      // halbhoch gespielter Ball (scharf, flach über den Rasen; Abwurf)
+      fx = isPass(f) && f.r !== undefined ? rollFrac(tau, f.r) : tau * (1.12 - 0.12 * tau);
       z = S[2] + (E[2] - S[2]) * tau + 4 * f.h * 0.6 * tau * (1 - tau);
     } else {
-      // flach: rollt mit gleichmäßiger Verzögerung (am Ziel noch nicht ganz liegen geblieben)
-      const beta = 0.55;
-      fx = (tau * (2 - beta * tau)) / (2 - beta);
+      // flach (Server ohne Ballweg): rollt mit gleichmäßiger Verzögerung, Endtempo ≈ 0,62 × Durchschnitt
+      fx = rollFrac(tau, f.r ?? 0.62);
       z = BALL_R + (S[2] - BALL_R) * Math.max(0, 1 - tau * 6);
     }
     out[0] = S[0] + dx * fx; out[1] = S[1] + dy * fx; out[2] = Math.max(BALL_R, z);
@@ -165,11 +210,13 @@ export class BallModel {
       return true;
     }
     if (lf.result === 'wide' || lf.result === 'post') {
-      // weiter ins Aus (Pfosten: zurück ins Feld, dann Neustart)
+      // weiter ins Aus (Pfosten: zurück ins Feld, dann Neustart); daneben: höchstens bis zur Bande hinter dem Tor
+      // (≈ 5 m), danach wird der Ball zum Abstoß in den Torraum gebracht
+      if (lf.result === 'wide' && age > 0.8) return false;
       const sp = (len / Math.max(1, lf.t1 - lf.t0)) / TICK_S;
       const rv = lf.result === 'post' ? -0.35 : 0.8;
       const d = sp * rv * age * (1 - Math.min(0.9, age / 2.6));
-      out[0] = E[0] + ux * d; out[1] = E[1] + uy * d;
+      out[0] = Math.max(-5, Math.min(PL + 5, E[0] + ux * d)); out[1] = Math.max(-5, Math.min(PW + 5, E[1] + uy * d));
       out[2] = Math.max(BALL_R, E[2] + (lf.result === 'post' ? 1.5 : 0.5) * age - 4.9 * age * age);
       return true;
     }
@@ -182,6 +229,59 @@ export class BallModel {
       return true;
     }
     return false;
+  }
+
+  /** Ball am Fuß (siehe drib): Kontaktfolge im Laufrhythmus, rollend zwischen den Kontakten */
+  private dribble(c: PlayerCtl, T: number, out: [number, number, number]): void {
+    let seg = this.drib;
+    const k = this.dir.pendingKick(c.id, T);
+    // Ein neuer Abschnitt beginnt am Ort des letzten Bildes und zur Zeit des letzten Bildes: sonst stünde der Ball im
+    // ersten Bild jedes Abschnitts genau an seinem Startpunkt still (ein Bild Stillstand je Berührung)
+    const t0 = this.lastT >= 0 && T - this.lastT > 0 && T - this.lastT < 1 ? this.lastT : T;
+    // Startpunkt: der zuletzt gezeigte Ball – außer bei Schnitt/Neuaufstellung (Anstoß nach Tor, Freistoß) oder wenn er
+    // weit vom Fuß entfernt ist: dann beginnt der Abschnitt am Fuß (Schnitt bzw. Überblendung übernimmt update())
+    const fx0 = c.pos[0] + c.offset[0] + Math.sin(c.yaw) * 0.3, fy0 = c.pos[1] + c.offset[1] + Math.cos(c.yaw) * 0.3;
+    // vorgelegter Ball im Sprint liegt legitim einige Meter vor dem Spieler (bis ≈ Tempo × Abschnittsdauer)
+    const far = this.cut || Math.hypot(this.lastP[0] - fx0, this.lastP[1] - fy0) > 2.5 + c.speed * 0.8;
+    const from = (): [number, number, number] => (far ? [fx0, fy0, BALL_R] : [this.lastP[0], this.lastP[1], this.lastP[2]]);
+    // Laufender Abschnitt gilt weiter, solange derselbe Spieler den Ball führt und nichts versetzt wurde
+    const cont = !!seg && seg.id === c.id && this.lastMode === 'feet' && !far;
+    if (k && !(cont && seg!.kick === k.contactTick)) {
+      // Letzter Kontakt vor dem Abspiel: Ball in den Kontaktpunkt der Schuss-/Passbewegung (endet genau im Kontakt)
+      const z = Math.max(BALL_R, Math.min(k.contact[2], 0.4));
+      seg = this.drib = { id: c.id, t0, t1: Math.max(T + 0.5, k.contactTick), from: from(), to: [k.contact[0], k.contact[1], z], r: 0.75, kick: k.contactTick };
+    } else if (!k) {
+      const s = c.speed;
+      // Kontakt bevorzugt, wenn der starke Fuß vorn ist (Laufphase), spätestens am geplanten Ende des Abschnitts
+      const touchPh = c.foot === 'L' ? 0 : 0.5;
+      const phOk = Math.abs((((c.phase - touchPh) % 1) + 1.5) % 1 - 0.5) < 0.12;
+      const need = !cont || seg!.kick >= 0 || T >= seg!.t1 - (phOk ? 1.5 : 0);
+      if (need) {
+        const durS = s < 1.5 ? 0.42 : s < 4.5 ? 0.5 : 0.62;
+        const r = s < 1.5 ? 0.6 : s < 4.5 ? 0.45 : 0.3;
+        const t1 = T + durS / TICK_S;
+        const fp = this.tl.playerPos(c.id, t1, this.tmpA);
+        let fx: number, fy: number;
+        if (fp) { fx = fp[0] + c.offset[0]; fy = fp[1] + c.offset[1]; }
+        else { fx = c.pos[0] + c.offset[0]; fy = c.pos[1] + c.offset[1]; }
+        // Laufrichtung zum Kontaktzeitpunkt (Serverbahn), im Stand die Blickrichtung
+        let hx = Math.sin(c.yaw), hy = Math.cos(c.yaw);
+        const a = this.tl.playerPos(c.id, t1 - 1, this.tmpA), b = this.tl.playerPos(c.id, t1 + 1, this.tmpB);
+        if (a && b) { const dx = b[0] - a[0], dy = b[1] - a[1], n = Math.hypot(dx, dy); if (n > 0.1) { hx = dx / n; hy = dy / n; } }
+        const lat = (c.foot === 'R' ? -0.09 : 0.09) * c.scale;
+        const d = 0.36 * c.scale;
+        // lat: links der Blickachse (gleiche Konvention wie die Kontaktpunkte: x·cos(yaw), −x·sin(yaw))
+        const to: [number, number, number] = [fx + hx * d + lat * hy, fy + hy * d - lat * hx, BALL_R];
+        seg = this.drib = { id: c.id, t0, t1, from: from(), to, r, kick: -1 };
+      }
+    }
+    const sg = seg!;
+    const tau = Math.max(0, Math.min(1, (T - sg.t0) / Math.max(0.01, sg.t1 - sg.t0)));
+    const fr = sg.kick >= 0 ? ease(tau) * 0.35 + rollFrac(tau, sg.r) * 0.65 : rollFrac(tau, sg.r);
+    out[0] = sg.from[0] + (sg.to[0] - sg.from[0]) * fr;
+    out[1] = sg.from[1] + (sg.to[1] - sg.from[1]) * fr;
+    // Höhe: aus Annahme (Brust/Kopf) fällt der Ball rasch zu Boden, sonst rollt er
+    out[2] = Math.max(BALL_R, sg.to[2] + (sg.from[2] - sg.to[2]) * Math.max(0, 1 - tau * 2.5) ** 2);
   }
 
   /** wurde der Ball im letzten Bild versetzt (Neustart, Schnitt)? */
@@ -199,7 +299,14 @@ export class BallModel {
     const st = this.state;
     const p = st.p;
     const f = this.tl.flightAt(T);
-    const carrier = this.tl.carrierAt(T);
+    let carrier = this.tl.carrierAt(T);
+    // Pass gerade angekommen, das nächste Serverbild (alle 2 Ticks) meldet den Annehmenden noch nicht: Ball bleibt
+    // am Fuß des Annehmenden statt kurz als „freier Ball“ dem Serverweg zu folgen
+    if (!f && !carrier) {
+      const lf = this.tl.lastFlightBefore(T, 2.5);
+      const nx = lf && isPass(lf) && lf.target ? this.tl.carrierAt(T + 2) : null;
+      if (nx && nx === lf!.target) carrier = nx;
+    }
     const cc = carrier ? this.dir.players.get(carrier) : null;
     this.jumped = false;
     if (!f && !(cc && cc.visible) && this.aftermath(T, p)) {
@@ -211,20 +318,39 @@ export class BallModel {
       st.mode = 'flight'; st.flight = f;
     } else if (cc && cc.visible) {
       st.flight = null;
+      const spot = this.dir.restartBall(T);
       if (cc.holding) { this.dir.heldBall(cc, p); st.mode = 'hands'; }
-      else {
-        this.dir.dribbleBall(cc, p);
+      // Einwurf: Ball in beiden Händen (folgt der Wurfbewegung bis zum Abwurf)
+      else if (cc.throwHold && this.dir.handsBall(cc, p)) st.mode = 'hands';
+      // Abstoß: Ball liegt am Abstoßpunkt, der Torwart läuft an; zum Schuss in den Kontaktpunkt
+      else if (spot) {
+        p[0] = spot[0]; p[1] = spot[1]; p[2] = BALL_R;
         st.mode = 'feet';
-        // Ausholbewegung: Ball läuft in den Kontaktpunkt des geplanten Abspiels
         const k = this.dir.pendingKick(cc.id, T);
         if (k) {
           const w = ease((T - k.startTick) / Math.max(1, k.contactTick - k.startTick));
-          p[0] += (k.contact[0] - p[0]) * w; p[1] += (k.contact[1] - p[1]) * w; p[2] += (Math.max(BALL_R, Math.min(k.contact[2], 0.4)) - p[2]) * w;
+          p[0] += (k.contact[0] - p[0]) * w; p[1] += (k.contact[1] - p[1]) * w;
         }
+      } else {
+        this.dribble(cc, T, p);
+        st.mode = 'feet';
       }
     } else {
       st.flight = null;
       this.tl.ball(T, p);
+      // Im nächsten Serverbild hat ihn ein Spieler: Ball bleibt bis dahin liegen (nicht zum Spieler hin interpolieren –
+      // der Spieler macht den Schritt zum Ball, siehe Director.reachTo)
+      const fr = this.tl.frameAt(T);
+      if (fr && !fr.s.carrier && this.tl.carrierAt(T + 2)) { p[0] = fr.s.ball[0]; p[1] = fr.s.ball[1]; p[2] = fr.s.ball[2] ?? 0; }
+      // Neustart: Ball wird an den Ausführungsort gelegt (Serverbild springt) – nicht dorthin rollen (z. B. durchs Tornetz),
+      // sondern übernehmen; der Bogen dafür kommt aus der Sprung-Glättung unten
+      else if (fr?.s.restart) {
+        const nb = this.tl.frameAt(T + 2);
+        if (nb && nb !== fr && Math.hypot(nb.s.ball[0] - fr.s.ball[0], nb.s.ball[1] - fr.s.ball[1]) > 4) {
+          const src = T - fr.s.tick > 0.05 ? nb : fr;
+          p[0] = src.s.ball[0]; p[1] = src.s.ball[1]; p[2] = src.s.ball[2] ?? 0;
+        }
+      }
       p[2] = Math.max(BALL_R, p[2]);
       st.mode = 'loose';
       // freier Ball, den gleich jemand spielt (zweiter Ball, Abpraller): Ball läuft in dessen Kontaktpunkt
@@ -251,7 +377,9 @@ export class BallModel {
     if (this.cut) this.reloc = null;
     else if (!this.reloc && jump > jumpLim) {
       this.jumped = true; this.carry = [0, 0, 0];
-      if (dT > 0 && jump < 90) this.reloc = { from: [this.lastP[0], this.lastP[1], this.lastP[2]], t: 0, dur: Math.max(0.35, Math.min(1.1, jump / 18)), h: Math.min(4, 0.6 + jump * 0.08) };
+      // Ball hinter der Torlinie: Bogen über die Latte, nicht durchs Netz
+      const behind = this.lastP[0] < 0 || this.lastP[0] > PL;
+      if (dT > 0 && jump < 90) this.reloc = { from: [this.lastP[0], this.lastP[1], this.lastP[2]], t: 0, dur: Math.max(behind ? 0.8 : 0.35, Math.min(1.1, jump / 18)), h: Math.max(behind ? 3.6 : 0, Math.min(4, 0.6 + jump * 0.08)) };
     }
     if (this.cut && jump > jumpLim) { this.jumped = true; this.carry = [0, 0, 0]; }
     const r = this.reloc;

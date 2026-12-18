@@ -59,7 +59,8 @@ describe('Torwart-Spieleröffnung (Stichprobe)', () => {
   const all = Object.values(rows).reduce((s, r) => ({ n: s.n + r.n, d: s.d + r.d, w: s.w + r.w, sh: s.sh + r.sh, th: s.th + r.th, lo: s.lo + r.lo }), { n: 0, d: 0, w: 0, sh: 0, th: 0, lo: 0 });
   console.log('TORWART', JSON.stringify({ n: N, proTeam: +(all.d / all.n / 2).toFixed(1), erfolg: +(all.w / all.d).toFixed(3), verlustProTeam: +((all.d - all.w) / all.n / 2).toFixed(2), kurz: all.sh, abwurf: all.th, lang: all.lo }));
   it('direkte Ballverluste bei der Eröffnung sind selten (Erfolg ≥ 80 %, vorher ≈ 75 %)', () => {
-    expect(all.d / all.n / 2).toBeGreaterThan(3);
+    // Seit Dezember 2026 (6) gibt es kaum noch Distanzschüsse ohne Not – weniger Abstöße/Torwartbälle (vorher > 3 je Team)
+    expect(all.d / all.n / 2).toBeGreaterThan(1.5);
     expect(all.w / all.d).toBeGreaterThan(0.8);
   });
   it('alle drei Arten kommen vor: kurzer Pass, Abwurf, langer Abschlag', () => {
@@ -86,6 +87,7 @@ describe('Torwart-Qualität bleibt entscheidend (Stichprobe)', () => {
   console.log('TORWART-QUALITAET', JSON.stringify({ schwach: +weak.toFixed(3), stark: +strong.toFixed(3) }));
   it('schwache Torhüter verlieren den Ball öfter als starke, bleiben aber spielfähig', () => {
     expect(strong).toBeGreaterThan(weak + 0.03);
-    expect(weak).toBeGreaterThan(0.5);
+    // spielfähig: rund die Hälfte gelingt (über 120 Partien vor dem Passflug-Paket 0,55, danach 0,54; bei 36 Partien schwankt der Wert um ±0,05)
+    expect(weak).toBeGreaterThan(0.45);
   });
 });

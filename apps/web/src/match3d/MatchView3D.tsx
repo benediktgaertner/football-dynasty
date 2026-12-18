@@ -12,15 +12,18 @@ import type { MatchEvent, RosterTeam, StadiumView } from '../lib/matchClient';
 import type { MatchSound } from '../lib/fanAudio';
 import { createMatchFeed } from '../lib/matchFeed';
 import { loadAssets, type Assets } from './assets';
-import { appearanceFor, keeperKits, teamKit, type TeamKit } from './appearance';
+import { appearanceFor, keeperKits, refereeKit, teamKit, type TeamKit } from './appearance';
 import { BallModel } from './ball';
-import { Director } from './director';
+import { Director, REF_ID, REF_KICKOFF } from './director';
 import { buildPlayer } from './playerModel';
 import { fanSetup } from './crowd';
 import { createPostFx, softwareRenderer } from './postfx';
 import { buildStadium, PL, PW } from './stadium';
 import { LEAD_TICKS, RenderClock, Timeline, type FrameSource } from './timeline';
 import { TvCamera, type TvInput } from './tvCamera';
+import { loadKit } from './stadiumKit';
+import { loadFanMeshes } from './fans3d';
+import { IntroScript, type IntroMember, type IntroPose, type IntroShot } from './intro';
 
 export interface View3DStats {
   fps: number; tick: number; players: number; drawCalls: number; triangles: number; lead: number; tps: number;
@@ -46,12 +49,22 @@ export interface View3DHandle {
   now: (() => number) | null;
   /** Prüfstand: Einlauf-Schwenk an dieser Stelle (0…1) zeigen (null = nach Uhr) */
   panAt: number | null;
+  /** Prüfstand: Einstieg (Totale, Tunnel, Aufstellung, Übergang) an dieser Stelle in s zeigen (null = nach Uhr) */
+  introAt: number | null;
   /** Prüfstand: Zustand des letzten Bildes (Ball, Kamera, Abblendung) */
   probe: { ball: [number, number, number]; mode: string; cam: [number, number, number]; fade: number; latest: number; pan: number;
     /** größte Spielerbewegung seit dem letzten Bild (m) und Szenenwechsel in diesem Bild */
-    step?: number; stepId?: string | null; cut?: 'big' | 'small' | null };
+    step?: number; stepId?: string | null; cut?: 'big' | 'small' | null;
+    /** laufender Flug (Ballweg) und Spielzeit des Bildes */
+    flight?: import('../lib/matchClient').FlightInfo | null; T?: number;
+    /** Einstieg ab „Spiel starten“: Abschnitt und Zeit (s); null = Spiel läuft */
+    intro?: { phase: string; t: number; total: number } | null;
+    /** letzter Netztreffer (Uhrzeit s, Tor 0 = links/1 = rechts) */
+    net?: { t: number; goal: number; strength: number } | null };
   /** Prüfstand: Zuschauer (Auslastung, Gästeblock, Choreo) */
   crowd: import('./crowd').CrowdStats;
+  /** Prüfstand: Stadiontyp, Rasenprofil, Baukasten (Tore/Architektur) und 3D-Fans */
+  stadium?: { type: number; name: string; pitch: import('./pitchProfile').PitchProfile; kit: import('./stadium').Stadium['kitInfo'] };
 }
 
 export interface MatchView3DProps {
@@ -76,7 +89,11 @@ export interface MatchView3DProps {
   onEvent?: (e: MatchEvent) => void;
   /** 3D nicht verfügbar (kein WebGL, Modelle fehlen) */
   onError?: () => void;
-  /** Einlauf läuft (Wanduhr-ms): Choreo-Szenen und Kameraschwenk in den letzten Sekunden bis zum Anpfiff */
+  /**
+   * Einlauf läuft (Wanduhr-ms, Date.now(); Prüfstand mit eigener Uhr: deren ms): Einstieg in 3D – Totale mit Choreo,
+   * Einlauf aus dem Tunnel, Aufstellung zur Hymne, Übergang in die Fernsehkamera bis zum Anpfiff. Alle Clients rechnen
+   * aus derselben Wanduhr ⇒ gleiches Bild im Multiplayer, später Einstieg sieht den aktuellen Abschnitt.
+   */
   walkout?: { startedAt: number | null; endsAt: number } | null;
   /** vorgeladen, aber unsichtbar (Einlauf in 2D): nichts zeichnen */
   idle?: boolean;
@@ -84,6 +101,8 @@ export interface MatchView3DProps {
 
 /** Dauer des Einlauf-Schwenks (Schrägtotale → Heimtribüne → Fernsehkamera), endet mit dem Einlauf */
 export const WALKOUT_PAN_MS = 5500;
+/** Bildbreite (m) der Fernsehkamera bei Ecken: Schütze an der Fahne und Strafraum zusammen im Bild */
+const CORNER_SPAN = 44;
 const smooth = (x: number) => { const t = Math.max(0, Math.min(1, x)); return t * t * (3 - 2 * t); };
 
 export function MatchView3D({ source, teams, homeColor, awayColor, stadium, slow = 1, camera = 'tv', onFrame, handle, className, events, sound = null, onEvent, onError, walkout = null, idle = false }: MatchView3DProps) {
@@ -92,6 +111,12 @@ export function MatchView3D({ source, teams, homeColor, awayColor, stadium, slow
   const [ready, setReady] = useState(false);
   const live = useRef({ slow, camera, onFrame, events, sound, onEvent, onError, walkout, idle });
   live.current = { slow, camera, onFrame, events, sound, onEvent, onError, walkout, idle };
+  // Netzgeräusch kommt aus der 3D-Ansicht (sichtbarer Netzkontakt), solange sie läuft
+  useEffect(() => {
+    if (!sound) return;
+    sound.netFromView = true;
+    return () => { sound.netFromView = false; };
+  }, [sound]);
 
   useEffect(() => {
     const el = wrap.current!;
@@ -125,8 +150,9 @@ export function MatchView3D({ source, teams, homeColor, awayColor, stadium, slow
     renderer.domElement.setAttribute('data-testid', 'match-3d-canvas');
     el.appendChild(renderer.domElement);
     const scene = new THREE.Scene();
-    const cam = new THREE.PerspectiveCamera(24, 16 / 9, 0.5, 600);
+    const cam = new THREE.PerspectiveCamera(24, 16 / 9, 0.5, 760);
     const stad = buildStadium(scene, {
+      clubId: teams.home.clubId,
       homeColor, awayColor, design: stadium?.design ?? null, capacity: stadium?.capacity ?? null, weather: stadium?.weather ?? 'cloudy',
       fill: stadium?.attendance && stadium.capacity ? stadium.attendance / stadium.capacity : 0.85,
       fans: fanSetup(stadium, teams, awayColor),
@@ -147,13 +173,20 @@ export function MatchView3D({ source, teams, homeColor, awayColor, stadium, slow
     const tl = new Timeline(source);
     const clock = new RenderClock();
     const stats: View3DStats = { fps: 0, tick: 0, players: 0, drawCalls: 0, triangles: 0, lead: LEAD_TICKS, tps: 10, cuts: 0, ballCuts: 0, pixelRatio, dpr };
-    const h: View3DHandle = { tick: 0, stats, freeze: null, closeUp: null, now: null, panAt: null, probe: { ball: [0, 0, 0], mode: '', cam: [0, 0, 0], fade: 0, latest: 0, pan: -1 }, crowd: stad.crowd.stats };
+    const h: View3DHandle = { tick: 0, stats, freeze: null, closeUp: null, now: null, panAt: null, introAt: null, probe: { ball: [0, 0, 0], mode: '', cam: [0, 0, 0], fade: 0, latest: 0, pan: -1, intro: null, net: null }, crowd: stad.crowd.stats,
+      stadium: { type: stad.type.id, name: stad.type.name, pitch: stad.pitch, kit: stad.kitInfo } };
     if (handle) handle.current = h;
     (window as unknown as { __m3dMatch?: View3DHandle }).__m3dMatch = h;
 
     let assets: Assets | null = null;
     let director: Director | null = null;
     let ball: BallModel | null = null;
+    // Einwurf: Markierung der Stelle, an der der Ball die Seitenlinie überquert hat
+    const throwMark = new THREE.Mesh(new THREE.RingGeometry(0.32, 0.46, 32), new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.85, depthWrite: false }));
+    throwMark.rotation.x = -Math.PI / 2;
+    throwMark.renderOrder = 1;
+    throwMark.visible = false;
+    scene.add(throwMark);
     const roster = new Map<string, { side: 'home' | 'away'; shirt: number; keeper: boolean }>();
     for (const side of ['home', 'away'] as const) for (const p of teams[side].players) roster.set(p.id, { side, shirt: p.shirt, keeper: p.position === 'GK' });
     const kits: Record<'home' | 'away', TeamKit> = { home: teamKit(teams.home, homeColor), away: teamKit(teams.away, awayColor) };
@@ -178,7 +211,62 @@ export function MatchView3D({ source, teams, homeColor, awayColor, stadium, slow
         sharpen(inst.root);
         director.add(id, r.side, r.keeper, inst, type.height);
       }
+      // Schiedsrichter (nur Darstellung): führt beim Einlauf die Teams heraus, läuft im Spiel diagonal mit
+      if (!built.has(REF_ID)) {
+        built.add(REF_ID);
+        const type = { ...appearanceFor('referee-' + teams.home.clubId + '-' + teams.away.clubId), sleeves: 'short' as const, socks: 'plain' as const };
+        const inst = buildPlayer(assets, type, refereeKit([kits.home, kits.away, gk.home, gk.away]), { number: null });
+        scene.add(inst.root);
+        sharpen(inst.root);
+        director.add(REF_ID, 'home', false, inst, type.height);
+      }
     };
+
+    // ---------------- Einstieg ab „Spiel starten“ (intro.ts): aus der Wanduhr, für alle Clients gleich
+    /** Wanduhr (ms): Date.now(), im Prüfstand mit eigener Uhr deren Zeit */
+    const wallNow = () => (h.now ? h.now() : Date.now());
+    let intro: IntroScript | null = null, introKey = '';
+    const kickoffAt = new Map<string, [number, number]>();
+    let kickoffFrames = -1;
+    const introHook = { dt: 0, t: 0, pose: (id: string, out: IntroPose) => !!intro && intro.pose(id, introHook.t, out) };
+    /** Einstiegszeit (s) und Gesamtdauer (ms); null = kein Einlauf */
+    const introClock = (): { t: number; total: number } | null => {
+      const wk = live.current.walkout;
+      if (!wk) return null;
+      const start = wk.startedAt ?? wk.endsAt - 12000, total = wk.endsAt - start;
+      if (h.introAt !== null) return { t: Math.max(0, Math.min(total / 1000, h.introAt)), total };
+      const wall = wallNow();
+      if (wall >= wk.endsAt) return null;
+      return { t: Math.max(0, (wall - start) / 1000), total };
+    };
+    const ensureIntro = (total: number): IntroScript => {
+      // Anstoßpositionen aus dem Serverbild (während des Einlaufs = Aufstellung zum Anstoß)
+      if (tl.frames.length !== kickoffFrames) {
+        kickoffFrames = tl.frames.length;
+        const last = tl.frames[tl.frames.length - 1];
+        if (last) for (const pl of last.s.players) kickoffAt.set(pl[0], [pl[1], pl[2]]);
+      }
+      const key = `${total}|${director?.players.size ?? 0}|${stad.tunnel ? 1 : 0}`;
+      if (intro && key === introKey) return intro;
+      introKey = key;
+      const cast: IntroMember[] = [];
+      if (director) for (const c of director.players.values()) { const r = roster.get(c.id); if (r) cast.push({ id: c.id, side: r.side, keeper: r.keeper, shirt: r.shirt }); }
+      if (director?.players.has(REF_ID)) cast.push({ id: REF_ID, side: 'home', keeper: false, shirt: 0, referee: true });
+      intro = new IntroScript(total, cast, (id) => (id === REF_ID ? REF_KICKOFF : kickoffAt.get(id) ?? null), {
+        opening: stad.type.opening, depth: stad.layout.depth, height: stad.layout.height,
+        choreo: stad.crowd.choreoFocus(), tunnel: stad.tunnel,
+      });
+      return intro;
+    };
+    const introShot: IntroShot = { pos: [0, 0, 0], look: [0, 0, 0], fov: 26 };
+    const tvShot: IntroShot = { pos: [0, 0, 0], look: [0, 0, 0], fov: 26 };
+    let introNow: { t: number; total: number } | null = null;
+    // Netzbewegung: Ball erreicht das Netz (einmal je Torflug)
+    let netDone = false;
+    // Balltempo der letzten Bilder (m/s): Im Netz bremst die Darstellung den Ball schon ab, die Netzstärke richtet sich
+    // daher nach dem Tempo beim Überqueren der Torlinie
+    let lineSp = 0;
+    const prevBall: [number, number, number] = [PL / 2, PW / 2, 0];
 
     const resize = () => {
       const w = el.clientWidth || 960, hh = el.clientHeight || 540;
@@ -223,7 +311,7 @@ export function MatchView3D({ source, teams, homeColor, awayColor, stadium, slow
       if (h.panAt !== null) return h.panAt;
       const wk = live.current.walkout;
       if (!wk) return -1;
-      const rem = wk.endsAt - Date.now();
+      const rem = wk.endsAt - wallNow();
       if (rem <= 0) return -1;
       return Math.max(0, Math.min(1, 1 - rem / WALKOUT_PAN_MS));
     };
@@ -243,7 +331,7 @@ export function MatchView3D({ source, teams, homeColor, awayColor, stadium, slow
     const tv = new TvCamera();
     const tvIn: TvInput = { ball: [PL / 2, PW / 2, 0], possession: null, live: false, flight: null, shot: null, focus: null, T: 0 };
     const camState = { x: 0, z: 0, zoom: 1 };
-    const camPos = new THREE.Vector3(), camLook = new THREE.Vector3(), cPos = new THREE.Vector3(), cLook = new THREE.Vector3(), cornerBall = new THREE.Vector3();
+    const camPos = new THREE.Vector3(), camLook = new THREE.Vector3();
     const updateCamera = (bx: number, by: number, dt: number, T = -1) => {
       const mode = live.current.camera;
       if (h.closeUp || mode === 'close') {
@@ -287,27 +375,35 @@ export function MatchView3D({ source, teams, homeColor, awayColor, stadium, slow
         tvIn.shot = sf ? { from: sf.from, goalX: sf.to[0] > PL / 2 ? PL : 0 } : null;
         // Torjubel: Torschütze im Bild, etwas enger
         tvIn.focus = cel && scorer ? { x: bx, y: by, span: 34 - 8 * cel.w } : null;
+        // Ecke: dieselbe erhöhte Fernsehkamera schwenkt an der Seitenlinie entlang zur Ecke – Schütze an der Fahne und
+        // Strafraum im Bild; nach der Ausführung folgt sie dem Ball (kein Schnitt auf eine eigene Eckenkamera)
+        const cs = director && T >= 0 && !tvIn.focus ? director.staging.cornerShot(T) : null;
+        if (cs && cs.w > 0.02) {
+          const { flag, spot } = cs.shot;
+          let fx = flag[0] + (spot[0] - flag[0]) * 0.55, fy = flag[1] + (spot[1] - flag[1]) * 0.5;
+          if (cs.follow > 0) { fx += (bx - fx) * cs.follow * 0.6; fy += (by - fy) * cs.follow * 0.6; }
+          tvIn.focus = { x: fx, y: fy, span: CORNER_SPAN };
+        }
         const pose = tv.update(tvIn, dt, cam.aspect);
         camPos.set(pose.pos[0], pose.pos[1], pose.pos[2]);
         camLook.set(pose.look[0], pose.look[1], pose.look[2]);
         let fov = pose.fov;
-        // Ecke: Regiekamera schräg hinter der Eckfahne (Fahne, Ball, Schütze, Strafraum), nach dem Schuss zurück
-        const cs = director && T >= 0 ? director.staging.cornerShot(T) : null;
-        if (cs && cs.w > 0) {
-          const { flag, spot } = cs.shot;
-          const ox = flag[0] - spot[0], oy = flag[1] - spot[1], ol = Math.hypot(ox, oy) || 1;
-          // hinter der Fahne (≤ 8,5 m, Abstand zur Tribüne), Fahne/Ball/Schütze im unteren Bilddrittel, Strafraum oben
-          cPos.set(flag[0] + (ox / ol) * 8.5 - PL / 2, 5.2 + cs.follow * 1.5, flag[1] + (oy / ol) * 8.5 - PW / 2);
-          cLook.set(flag[0] + (spot[0] - flag[0]) * 0.25 - PL / 2, 0.8, flag[1] + (spot[1] - flag[1]) * 0.25 - PW / 2);
-          if (cs.follow > 0) cLook.lerp(cornerBall.set(bx - PL / 2, 0.8, by - PW / 2), cs.follow * 0.85);
-          const w = cs.w * cs.w * (3 - 2 * cs.w);
-          camPos.lerp(cPos, w); camLook.lerp(cLook, w);
-          fov += (46 - fov) * w;
+        // Einstieg: Drehbuch-Kamera (Totale, Choreo, Tunnel, Aufstellung), am Ende weich in diese Fernsehkamera
+        if (introNow && intro) {
+          tvShot.pos[0] = camPos.x + PL / 2; tvShot.pos[1] = camPos.z + PW / 2; tvShot.pos[2] = camPos.y;
+          tvShot.look[0] = camLook.x + PL / 2; tvShot.look[1] = camLook.z + PW / 2; tvShot.look[2] = camLook.y;
+          tvShot.fov = fov;
+          intro.shot(introNow.t, tvShot, introShot);
+          camPos.set(introShot.pos[0] - PL / 2, introShot.pos[2], introShot.pos[1] - PW / 2);
+          camLook.set(introShot.look[0] - PL / 2, introShot.look[2], introShot.look[1] - PW / 2);
+          fov = introShot.fov;
+          h.probe.pan = -1;
+        } else {
+          // ohne Drehbuch (Spieler noch nicht geladen): Schwenk Schrägtotale → Heimtribüne → Fernsehkamera
+          const pan = walkoutPan();
+          h.probe.pan = pan;
+          if (pan >= 0) fov = panTo(pan, camPos, camLook, fov);
         }
-        // Einlauf: Schwenk Schrägtotale → über die Heimtribüne (Fans, Choreo) → weich in diese Fernsehkamera
-        const pan = walkoutPan();
-        h.probe.pan = pan;
-        if (pan >= 0) fov = panTo(pan, camPos, camLook, fov);
         cam.position.copy(camPos);
         cam.fov = fov;
         cam.lookAt(camLook);
@@ -369,6 +465,18 @@ export function MatchView3D({ source, teams, homeColor, awayColor, stadium, slow
       }
       tl.sync();
       ensurePlayers();
+      // Einstieg: Spieler nach Drehbuch (Director), Kamera nach Drehbuch (updateCamera)
+      introNow = introClock();
+      if (introNow && director) {
+        ensureIntro(introNow.total);
+        introHook.dt = dt; introHook.t = introNow.t;
+        director.intro = introHook;
+        h.probe.intro = { phase: intro!.phase(introNow.t), t: introNow.t, total: introNow.total };
+      } else {
+        if (director) director.intro = null;
+        if (!introNow) { intro = null; introKey = ''; }
+        h.probe.intro = introNow ? { phase: 'laden', t: introNow.t, total: introNow.total } : null;
+      }
       // Torschuss bei 2×/4×: Endflug in Echtzeit (Server-Tempo ≈ Ticks/s ÷ 10)
       clock.slow = live.current.slow * (h.freeze === null ? tl.goalSlow(clock.tick, clock.ticksPerSecond / (10 * MATCH_PLAYBACK_SPEED)) : 1);
       const T = h.freeze ?? clock.update(now, tl);
@@ -388,8 +496,33 @@ export function MatchView3D({ source, teams, homeColor, awayColor, stadium, slow
         const bs = ball.update(T, dt);
         if (big) { stats.cuts++; tv.reset(); }
         else if (ball.jumped) stats.ballCuts++;
+        // Ball im Netz: Netzbewegung an der Auftreffstelle (Rückwand/Seiten), einmal je Torflug
+        const gd = bs.p[0] < 0 ? -bs.p[0] : bs.p[0] > PL ? bs.p[0] - PL : -1;
+        const inGoal = gd > 0.25 && Math.abs(bs.p[1] - PW / 2) < 3.9 && bs.p[2] < 2.6;
+        if (inGoal && !netDone && !big) {
+          // erster Netzkontakt: Rückwand, Seitennetz oder Dach (die Torlinie selbst löst nichts aus)
+          const back = 2.2 - (1.2 * Math.max(0, Math.min(2.44, bs.p[2]))) / 2.44;
+          const sp = dt > 0 ? Math.hypot(bs.p[0] - prevBall[0], bs.p[1] - prevBall[1], bs.p[2] - prevBall[2]) / dt : 0;
+          lineSp = Math.max(lineSp, sp);
+          const side = Math.abs(bs.p[1] - PW / 2) > 3.66 - 0.3, roof = bs.p[2] > 2.44 - 0.3;
+          if (gd >= back - 0.45 || ((side || roof) && gd > 0.6) || sp < 1) {
+            netDone = true;
+            const strength = Math.max(0.25, Math.min(1, lineSp / 25));
+            stad.netHit([bs.p[0], bs.p[1], bs.p[2]], strength, now / 1000);
+            // Netzgeräusch im selben Bild wie die Netzbewegung (Lautstärke/Stummschaltung über den Mixer)
+            if (h.freeze === null) live.current.sound?.netContact(strength);
+            h.probe.net = { t: now / 1000, goal: bs.p[0] > PL / 2 ? 1 : 0, strength };
+          }
+        } else if (!inGoal) netDone = false;
+        // Tempo vor der Torlinie merken (gleitend, damit ein einzelnes kurzes Bild nichts verfälscht)
+        if (!inGoal && dt > 0) lineSp = big ? 0 : Math.max(lineSp * 0.6, Math.hypot(bs.p[0] - prevBall[0], bs.p[1] - prevBall[1], bs.p[2] - prevBall[2]) / dt);
+        prevBall[0] = bs.p[0]; prevBall[1] = bs.p[1]; prevBall[2] = bs.p[2];
+        // Einwurfstelle markieren (bis der Ball geworfen ist)
+        const rsT = tl.frameAt(T)?.s.restart;
+        throwMark.visible = rsT?.kind === 'throw_in' && !big;
+        if (rsT && throwMark.visible) throwMark.position.set(rsT.spot[0] - PL / 2, 0.03, (rsT.spot[1] < PW / 2 ? 0 : PW) - PW / 2);
         const pr = h.probe;
-        pr.ball[0] = bs.p[0]; pr.ball[1] = bs.p[1]; pr.ball[2] = bs.p[2]; pr.mode = bs.mode; pr.fade = 0; pr.latest = tl.lastTick;
+        pr.ball[0] = bs.p[0]; pr.ball[1] = bs.p[1]; pr.ball[2] = bs.p[2]; pr.mode = bs.mode; pr.fade = 0; pr.latest = tl.lastTick; pr.flight = bs.flight; pr.T = T;
         // Bild ohne Zeitfortschritt (Aufnahme-Takt rendert doppelt): Messwerte des letzten Fortschritts behalten
         if (T !== h.tick) { pr.step = director.stepMax; pr.stepId = director.stepId; pr.cut = director.cut; }
         updateCamera(bs.p[0], bs.p[1], dt, T);
@@ -414,10 +547,12 @@ export function MatchView3D({ source, teams, homeColor, awayColor, stadium, slow
         if (lastScore && sc[1] > lastScore[1]) stad.crowd.cheer('away');
         lastScore = [sc[0], sc[1]];
       }
-      const wk = live.current.walkout, wnow = Date.now();
+      const wk = live.current.walkout;
       const w0 = wk ? (wk.startedAt ?? wk.endsAt - 12000) : 0;
-      stad.crowd.update(now / 1000, dt, { walkout: wk && wnow < wk.endsAt ? { elapsedMs: wnow - w0, totalMs: wk.endsAt - w0 } : null, minute: shown?.s.minute ?? 0 });
+      // erst Sichtbarkeit (Haupttribüne hinter der Kamera), dann Fans: die Nah-Auswahl sieht so schon den neuen Stand
       stad.cull(cam);
+      stad.crowd.update(now / 1000, dt, { walkout: wk && introNow ? { elapsedMs: introNow.t * 1000, totalMs: wk.endsAt - w0 } : null, minute: shown?.s.minute ?? 0, cam });
+      stad.update(now / 1000);
       h.probe.cam[0] = cam.position.x + PL / 2; h.probe.cam[1] = cam.position.z + PW / 2; h.probe.cam[2] = cam.position.y;
       post.render();
       fpsN++; fpsAcc += dt;
@@ -441,15 +576,24 @@ export function MatchView3D({ source, teams, homeColor, awayColor, stadium, slow
       stats.tick = T;
     };
 
-    loadAssets().then((a) => {
+    // Spieler, Baukasten (Tore aus Blender, Architektur des Stadiontyps) und 3D-Fans gemeinsam laden; fehlen
+    // Baukasten oder Fans, bleibt das einfache Stadion (Tore, Zuschauertextur) stehen
+    const soft = <T,>(p: Promise<T>) => p.catch((e) => { console.warn(e); return null; });
+    // Spieler/Bewegungen: bei einem Netzfehler einmal erneut versuchen, bevor auf 2D umgeschaltet wird
+    const players = loadAssets().catch((e) => { console.warn(e); return new Promise<Awaited<ReturnType<typeof loadAssets>>>((res, rej) => setTimeout(() => loadAssets().then(res, rej), 1500)); });
+    Promise.all([players, soft(loadKit()), soft(loadFanMeshes())]).then(([a, kit, fans]) => {
       if (disposed) return;
+      stad.upgrade(kit, fans);
+      sharpen(stad.group);
       assets = a;
       director = new Director(a, tl);
       ball = new BallModel(tl, director);
-      (h as View3DHandle & { debug?: unknown }).debug = { director, ball, tl };
+      (h as View3DHandle & { debug?: unknown }).debug = { director, ball, tl, stad, renderer, cam, clock };
       scene.add(ball.mesh, ball.shadow);
       ensurePlayers();
-      setReady(true);
+      // Shader vorab übersetzen (kein Hänger in der ersten Kamerafahrt), dann einblenden
+      const show = () => { if (!disposed) setReady(true); };
+      renderer.compileAsync(scene, cam).then(show, show);
     }).catch((e) => { console.error(e); setErr('3D-Daten konnten nicht geladen werden.'); live.current.onError?.(); });
     raf = requestAnimationFrame(loop);
 

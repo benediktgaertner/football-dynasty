@@ -169,6 +169,11 @@ export interface Snapshot {
   setPiece?: { kind: 'corner' | 'free_kick' | 'penalty'; side: 'home' | 'away'; wall: string[]; /** vorgesehener Schütze */ taker?: string } | null;
   /** Laufender Ballflug (3D-Darstellung): Abspiel- und Ankunftstick, Start/Ziel in Platzkoordinaten */
   flight?: FlightInfo | null;
+  /**
+   * Sichtbarer Neustart von der Unterbrechung bis zur Ausführung (3D-Darstellung): Anstoß, Abstoß, Einwurf;
+   * Ausführender und Ausführungsort (Platzkoordinaten; beim Einwurf die Stelle, an der der Ball die Linie überquert hat)
+   */
+  restart?: { kind: 'kickoff' | 'goal_kick' | 'throw_in'; side: 'home' | 'away'; taker?: string; spot: [number, number] } | null;
   /** Ballkontakte der letzten Ticks [tick, Spieler-ID, Art] – Client entfernt Doppelte */
   touches?: Array<[number, string, TouchKind]>;
 }
@@ -177,7 +182,8 @@ export interface Snapshot {
 export type TouchKind =
   | 'pass' | 'shot' | 'header' | 'cross' | 'throw'          // Ball verlässt den Spieler (Beginn eines Flugs)
   | 'control' | 'tackle' | 'intercept' | 'clear'           // Feldspieler übernimmt/klärt
-  | 'save' | 'catch' | 'parry' | 'block';                  // Torwart/Blocker
+  | 'save' | 'catch' | 'parry' | 'block'                   // Torwart/Blocker
+  | 'slide' | 'slide_block';                               // Grätsche (freier Ball nach zu weiter Mitnahme) bzw. Grätschblock
 
 /** Ausgang eines Flugs, soweit er beim Abspiel feststeht (Schüsse, Pässe) – nur Darstellung */
 export type FlightResult = 'ok' | 'lost' | 'offside' | 'goal' | 'save' | 'parry' | 'post' | 'wide' | 'block' | 'clear';
@@ -197,6 +203,10 @@ export interface FlightInfo {
   result?: FlightResult;
   /** Körperteil beim Abspiel */
   part: 'foot' | 'head' | 'hand';
+  /** Ballweg (@fd/shared ballPath): Endtempo/Durchschnittstempo – fehlt = gleichförmig (1) */
+  r?: number;
+  /** Zeitanteil der Landung eines hohen Balls (danach Aufsetzer, Rollen) – fehlt = symmetrischer Bogen */
+  land?: number;
 }
 
 /** Startelf mit Formation (Feldkoordinaten 0–100, wie in den Taktikprofilen) */

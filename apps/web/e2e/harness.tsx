@@ -2,6 +2,7 @@
  * E2E-Testseite (nur Dev-Server, nicht im Produktions-Build): echte Match-Komponenten
  * (MatchClient, MatchPitch, Einlauf-Overlay, Stadionton) gegen den E2E-Match-Server.
  * URL: /e2e/harness.html?fixture=home-anthem-ai&token=token-home-xxxx&server=ws://127.0.0.1:8791/match
+ * &start=1: erst ein „Spiel starten“-Knopf wie im Spieltag (schaltet im Klick den Ton frei, dann Verbindung + Einlauf).
  */
 import { useEffect, useMemo, useState, useSyncExternalStore } from 'react';
 import { createRoot } from 'react-dom/client';
@@ -13,6 +14,7 @@ import { WalkoutOverlay, useMatchAudio } from '../src/pages/Match';
 import { mixer } from '../src/lib/audioMixer';
 import type { HostAudioFile } from '../src/lib/fanAudio';
 import { ConnectionBanner } from '../src/components/match/ConnectionBanner';
+import { prefs, stadiumSound } from '../src/lib/stadiumSound';
 
 const q = new URLSearchParams(location.search);
 const fixture = q.get('fixture') ?? 'home-anthem-ai';
@@ -81,6 +83,18 @@ function App() {
   );
 }
 
+/** wie Spieltag → „Spiel starten“: Ton im Klick freischalten (sofern nicht stumm), dann die Match-Seite */
+function Start() {
+  const [go, setGo] = useState(false);
+  if (go) return <App />;
+  return (
+    <button type="button" data-testid="start-match" style={{ padding: '12px 20px', fontSize: 18 }}
+      onClick={() => { if (prefs.sound) void stadiumSound.unlock(); (window as unknown as { __fdClickAt: number }).__fdClickAt = Date.now(); setGo(true); }}>
+      Spiel starten
+    </button>
+  );
+}
+
 const root = createRoot(document.getElementById('root')!);
 // ohne StrictMode: der Testclient soll genau eine Verbindung aufbauen
-root.render(<App />);
+root.render(q.get('start') === '1' ? <Start /> : <App />);

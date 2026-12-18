@@ -15,12 +15,16 @@ export interface Snapshot {
   flight?: FlightInfo | null;
   /** Ballkontakte der letzten Ticks [tick, Spieler-ID, Art] */
   touches?: Array<[number, string, TouchKind]>;
+  /** Sichtbarer Neustart bis zur Ausführung (Anstoß, Abstoß, Einwurf; neuere Server): Ausführender und Ort in Platzmetern */
+  restart?: { kind: 'kickoff' | 'goal_kick' | 'throw_in'; side: Side; taker?: string; spot: [number, number] } | null;
 }
-export type TouchKind = 'pass' | 'shot' | 'header' | 'cross' | 'throw' | 'control' | 'tackle' | 'intercept' | 'clear' | 'save' | 'catch' | 'parry' | 'block';
+export type TouchKind = 'pass' | 'shot' | 'header' | 'cross' | 'throw' | 'control' | 'tackle' | 'intercept' | 'clear' | 'save' | 'catch' | 'parry' | 'block' | 'slide' | 'slide_block';
 export type FlightResult = 'ok' | 'lost' | 'offside' | 'goal' | 'save' | 'parry' | 'post' | 'wide' | 'block' | 'clear';
 export interface FlightInfo {
   id: number; t0: number; t1: number; from: [number, number]; to: [number, number]; h: number;
   kind: 'ground' | 'lofted' | 'through' | 'cross' | 'shot' | 'set_piece'; by: string | null; target: string | null; result?: FlightResult; part: 'foot' | 'head' | 'hand';
+  /** Ballweg (@fd/shared ballPath): Endtempo/Durchschnitt (fehlt = 1) und Landezeitpunkt eines hohen Balls */
+  r?: number; land?: number;
 }
 /** Wiedergabetempo der gemeinsamen Server-Uhr; votes = offene Beschleunigungswünsche, needed = Manager, die zustimmen müssen */
 export interface TempoState {
@@ -114,6 +118,11 @@ export interface StadiumDesign {
   shape?: 'bowl' | 'box' | 'open';
   /** je Seite: vorhanden, relative Höhe 1–5, Ränge (0 = automatisch nach Größe) */
   sides?: Partial<Record<'main' | 'back' | 'home' | 'away', { on?: boolean; h?: number; tiers?: number }>>;
+  /**
+   * Stadiontyp 1–20 (Architektur, Dächer, Flutlicht, Eröffnungskamera; match3d/stadiumTypes.ts). Fehlt er, folgt der Typ
+   * stabil aus Vereins-ID und Größenklasse. Mit dem Speichern im Editor festgelegt.
+   */
+  type?: number;
 }
 
 /** Höchstzahl automatischer Wiederverbindungsversuche (≈ 1 Minute), danach Schaltfläche „Neu verbinden“ */
@@ -439,8 +448,14 @@ export class MatchClient {
     if (!(ms > 0)) return { walkoutEndsAt: null, walkoutStartedAt: null, walkoutTotalMs: 0 };
     const now = Date.now();
     const total = totalMs > 0 ? totalMs : ms;
+    // Restzeit gilt ab dem Versand. Verarbeitet der Client die Nachricht verspätet (z. B. während das Stadion lädt), läge
+    // das Ende zu spät und der Einlauf liefe hinter den anderen Managern her. Bei demselben Einlauf (gleiche Gesamtdauer,
+    // Ende noch nicht vorbei) gilt deshalb die früheste Schätzung; eine neue Dauer (Hymnenlänge, Tempo) wird übernommen.
+    const prev = this.state.walkoutEndsAt;
+    const same = prev !== null && Math.abs(total - this.state.walkoutTotalMs) < 1 && prev > now - 1000;
+    const ends = same ? Math.min(prev, now + ms) : now + ms;
     return {
-      walkoutEndsAt: now + ms, walkoutStartedAt: now + ms - total, walkoutTotalMs: total,
+      walkoutEndsAt: ends, walkoutStartedAt: ends - total, walkoutTotalMs: total,
       walkoutSkip: { votes: Array.isArray(votes) ? votes : [], needed: Array.isArray(needed) ? needed : [] },
     };
   }

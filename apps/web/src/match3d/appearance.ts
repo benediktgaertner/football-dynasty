@@ -118,6 +118,15 @@ export function teamKit(team: { color: string; colorAlt: string; kit: { pattern:
   };
 }
 
+/** Schiedsrichter: Schwarz, bei Farbnähe zu Feldspielern oder Torhütern Gelb, Grün oder Rot (wie im echten Spielbetrieb). */
+export function refereeKit(kits: TeamKit[]): TeamKit {
+  const avoid = kits.flatMap((k) => [k.shirt, k.shorts]);
+  const score = (c: string) => Math.min(...avoid.map((a) => colorDistance(c, a)));
+  const c = ['#151515', '#f2d22e', '#22a04b', '#d7322b'].find((x) => score(x) > 110) ?? '#151515';
+  const dark = readableTextColor(c) === '#FFFFFF';
+  return { shirt: c, shirt2: c, pattern: 'solid', shorts: '#111111', socks: '#151515', sockBand: dark ? '#2a2a2a' : c, number: dark ? '#f4f4f4' : '#151515', trim: dark ? '#2a2a2a' : '#151515' };
+}
+
 /** Torwartfarbe mit größtem Abstand zu beiden Teams (und zum gegnerischen Torwart). */
 export function keeperKits(home: TeamKit, away: TeamKit): [TeamKit, TeamKit] {
   const score = (c: string, avoid: string[]) => Math.min(...avoid.map((a) => colorDistance(c, a)));

@@ -15,8 +15,10 @@ function run(seed: string, onTick?: (p: Presenter, e: MatchEngine, realMs: numbe
 
 describe('Torjubel', () => {
   it('Tor → Wiederanstoß ≈ 7–8 s Echtzeit: kein Anhalten im Torflug, gehalten wird nur an der Neuaufstellung', () => {
-    const r = run('p1');
-    const evs = r.msgs.filter((m) => m.t === 'ev').flatMap((m) => (m as { events: Array<{ type: string; tick: number }>; at: number }).events.map((e) => ({ ...e, at: m.at })));
+    // erste Partie mit Tor (p1, p2, …): ob ein bestimmter Seed ein Tor enthält, hängt von der Engine ab, nicht vom Presenter
+    const evsOf = (r: ReturnType<typeof run>) => r.msgs.filter((m) => m.t === 'ev').flatMap((m) => (m as { events: Array<{ type: string; tick: number }>; at: number }).events.map((e) => ({ ...e, at: m.at })));
+    let r = run('p1'), evs = evsOf(r);
+    for (let i = 2; i <= 6 && !evs.some((e) => e.type === 'goal'); i++) { r = run(`p${i}`); evs = evsOf(r); }
     const goals = evs.filter((e) => e.type === 'goal');
     expect(goals.length).toBeGreaterThan(0);
     let checked = 0;

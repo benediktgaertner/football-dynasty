@@ -17,7 +17,7 @@ Die Partie startet im Spielbild der Match-Seite in der **3D-TV-Ansicht**. „▦
 - **Ansicht:** Die Wahl 3D/2D ist lokal je Gerät. Ticker, Ton, Banner und Uhr laufen in beiden Ansichten weiter.
   - In 3D folgen Ton, Ereignisbanner, **Anzeigetafel (Spielstand, Minute) und Ticker** dem gezeigten Bild (`lib/matchFeed.ts`, `MatchStage.onShown`): Tor und neuer Spielstand erscheinen erst, wenn der Ball im Bild hinter der Linie ist (der Server ist ≈ 0,8 s voraus).
   - Von Anstoß bis Abpfiff bleibt die Ansicht durchgehend 3D: keine Abblenden, die Halbzeit ist eine Einblendung oben im Bild (das Stadion bleibt sichtbar). Taktik, Wechsel und Tempo liegen als Bedienelemente über dem Bild.
-  - Nur wenn das Gerät kein WebGL kann oder die 3D-Daten nicht laden, fällt die Seite auf „Simulation“ zurück. Der Einlauf vor dem Anpfiff zeigt wie bisher die 2D-Choreografie und schwenkt in den letzten 5,5 s in 3D.
+  - Nur wenn das Gerät kein WebGL kann oder die 3D-Daten nicht laden, fällt die Seite auf „Simulation“ zurück. Der Einlauf ab „Spiel starten“ ist ebenfalls 3D (siehe „Einstieg ab „Spiel starten““); „▦ Simulation“ zeigt dort die 2D-Choreografie.
 
 ## Aufbau (apps/web/src/match3d)
 
@@ -27,6 +27,7 @@ Die Partie startet im Spielbild der Match-Seite in der **3D-TV-Ansicht**. „▦
 | `tvCamera.ts` | Fernsehkamera: Position, Schwenk, Zoom, Vorlauf in Spielrichtung, Schuss-Framing, Dämpfung (getestet in `tvCamera.test.ts`) |
 | `timeline.ts` | Bildverlauf des Servers als tickgenaue Zeitfunktion; läuft `LEAD_TICKS = 8` Ticks hinter dem neuesten Bild (Vorlauf für Ausholbewegungen) und folgt dem Server-Tempo. Schätzt das Tempo aus den letzten ≈ 1,2 s (robust gegen gebündelt eintreffende Bilder), baut den Vorlauf erst nach 360 ms ohne Bild ab (`DRAIN_AFTER_MS`) und regelt nach dem normalen Schritt weich nach: kein Stocken, Vorlauf ≈ 8 Ticks bei 5–60 fps und 1×–4× |
 | `director.ts` | Bewegungsregie: Laufzyklen im Gleichtakt, Abspieltempo = echte Geschwindigkeit; Aktionen werden so geplant, dass der Kontakt-Frame des Clips genau auf den Kontakt-Tick des Servers fällt |
+| `footLock.ts` | Standfuß fixiert: Zwei-Gelenk-IK der Beine während der Standphase (siehe „Standfuß fixiert“) |
 | `ball.ts` | Ballmodell: Flugbahnen zwischen den Kontaktpunkten am Körper, Dribbling, Ball in den Händen, freie Bälle und Abpraller |
 | `clipInfo.ts` | Auswertung je Statur: Kontaktpunkt (Fuß/Kopf/Hände) im Modellraum, Laufphase, Wurzelweg (Hechtsprung, Grätsche) |
 | `appearance.ts` | 50 Spielertypen, stabile Zuordnung über Hash der Spieler-ID; Vereinsfarben, Trikotmuster und Rückennummern aus den Teamdaten |
@@ -35,7 +36,13 @@ Die Partie startet im Spielbild der Match-Seite in der **3D-TV-Ansicht**. „▦
 | `stadiumLayout.ts` | Stadionbau ohne three.js: Design (Form, Seiten, Höhe, Ränge) + Kapazität → Ränge mit Reihen, Höhe, Dach; gezeichnete Sitze = Kapazität |
 | `crowd.ts`, `crowdPlan.ts` | Zuschauer: echte Auslastung, Gästeblock, Ultras, Bewegung, Fahnen, Banner, Choreo (Plan rein rechnerisch und testbar) |
 | `staging.ts` | Inszenierung: Torjubel, Fouls (Stolpern/Fallen), Eckbälle (Schütze, Anlauf, Kamera) |
-| `Stadium3D.tsx` | drehbares 3D-Stadionmodell für den Stadioneditor |
+| `Stadium3D.tsx` | drehbares 3D-Stadionmodell für den Stadioneditor (mit Baukasten-Teilen und 3D-Fans) |
+| `intro.ts` | Einstieg ab „Spiel starten“: Totale, Tunnel, Aufstellung, Übergang – reine Funktion der Einlaufzeit (getestet in `intro.test.ts`) |
+| `stadiumTypes.ts` | 20 Stadiontypen, Größenklasse aus der Kapazität, stabile Zuordnung je Verein (getestet in `stadiumTypes.test.ts`) |
+| `stadiumKit.ts` | Bauteile aus `stadium_kit.glb` je Typ setzen: Dächer, Stützen, Flutlicht, Ecken, Tunnel, Treppen, Mundlöcher, Eingänge, Fassaden, Anzeigetafeln |
+| `fans3d.ts` | 3D-Fans aus `fans.glb` als Instanzen in Blöcken, 4 Detailstufen, Haltungen und Reaktionen im Vertex-Shader |
+| `pitchProfile.ts` | Rasenprofil je Heimverein (Grünton, Mähmuster, Streifenbreite, Kontrast) |
+| `packages/shared/src/ballPath.ts` | Ballweg eines Abspiels (Rollen mit Reibung, Bogen, Aufsetzer) – dieselbe Formel in Engine und 3D-Ansicht |
 | `assets.ts`, `animation.ts` | Laden von `players.glb`, `anims.glb`, `clips.json`, `faces.png`; Clips je Statur |
 
 **Datenweg:**
@@ -168,7 +175,41 @@ python3 scripts/blender/make_faces.py
   - Flanke: Bogen bis Kopfhöhe
   - Schuss: gestreckt
 - **Paraden:** Der Ball prallt an den Händen ab; Abpraller ins Feld werden als zweiter Ball ausgespielt.
-- **Dribbling:** Einzelkontakte im Laufrhythmus.
+- **Dribbling (`ball.ts`, `dribble()`, Dezember 2026):** Der Ball ist nicht am Fuß angeheftet, sondern rollt in Abschnitten von Berührung zu Berührung.
+  - Jeder Abschnitt beginnt am zuletzt gezeigten Ort und zur Zeit des letzten Bildes. Er endet vor dem Fuß, und zwar an der Stelle, an der der Spieler laut Serverbahn zum Ende des Abschnitts steht.
+  - Langsam (< 1,5 m/s): Berührungen alle 0,42 s, eng am Fuß. Laufen: alle 0,5 s. Sprint: alle 0,62 s, weiter vorgelegt, der Ball rollt dazwischen aus (Rollkurve mit Reibung).
+  - Die nächste Berührung kommt bevorzugt, wenn der starke Fuß in der Laufphase vorn ist.
+  - Vor einem Pass oder Schuss endet der letzte Abschnitt genau im Kontaktpunkt der Schuss- bzw. Passbewegung zum Kontakt-Tick. Der Flug beginnt dort ohne Versatz.
+  - Annahme aus der Luft: Die Höhe klingt im ersten Viertel des Abschnitts auf Bodenhöhe ab.
+
+### Ruckler: Ursachen und Messung (Dezember 2026)
+
+Messung mit `stutter.mjs`: dasselbe Server-Band (Tape m3d-1, 30 s bei 1×, 164 Serverbilder, simulierter Netz-Jitter), virtuelle Uhr, 60 Bilder/s. Gezählt wird jedes Bild, in dem das Balltempo unter 40 % bzw. über 190 % des Medians der 12 Nachbarbilder liegt, in der Welt und am Bildschirm.
+
+**Ursachen**
+- Der Dribbelball war starr an den Fuß gekoppelt und hüpfte mit Tempo, Drehung und Laufphase mit. Die Folge waren Stopper und Sprünge in fast jedem Laufzyklus.
+- Beim Übergang vom freien Ball zum Fuß sprang der Ball um bis zu 0,6 m an den Fuß (Tempoverhältnis im Übergangsbild im Median 32,8).
+- Vor dem Abspiel stand der Ball am Kontaktpunkt still, bis der Flug begann.
+- Nach der Ballannahme schnappte der Ball über das Abklingen des Versatzes an den Fuß.
+- Kein Ruckler sind dagegen Renderuhr und Flugbahnen: Die Uhr hat keine Sprünge, im Flug läuft der Ball nie rückwärts, und die Engine-Bahn ist stetig. Die 33 „Stillstände“ der Uhr sind die Bilder vor dem ersten Serverbild. Die gezählten Stopper bei Pässen und hohen Bällen liegen alle im Bild des Fußkontakts (τ < 0,03): Der Ball wechselt dort gewollt von Ruhe auf Flugtempo.
+
+**Ergebnis am Fuß (756 Bilder; Stocken/Sprung Welt, Stocken/Sprung Bildschirm)**
+
+| Kamera, Netz | vorher | nachher |
+|---|---|---|
+| TV-Kamera, Jitter | 36 / 14 / 39 / 16 | 21 / 1 / 17 / 2 |
+| feste Kamera, Jitter | 36 / 14 / 39 / 15 | 21 / 1 / 16 / 3 |
+| TV-Kamera, gebündelte Pakete | 29 / 14 / 31 / 15 | 21 / 3 / 15 / 3 |
+
+- Übergang vom freien Ball zum Fuß: Das Tempoverhältnis im Median sinkt von 32,8 auf 9,5. Der Höchstwert (≈ 6280) ist vorher wie nachher der gewollte Schnitt zum Anstoß nach dem Tor.
+- Bei Schnitt oder Neuaufstellung beginnt der Dribbelabschnitt direkt am Fuß. Ohne diese Regel rollte der Ball nach einem Tor in 0,5 s vom Tor zum Anstoßpunkt, und die Kamera schwenkte mit.
+- Die verbleibenden Stopper am Fuß liegen an Ballannahmen und Abspielen. Dort bremst der Ball gewollt ab, oder er wird angenommen.
+
+**Vergleichsvideo:** `vorher_pass_dribbling.mp4` / `nachher_pass_dribbling.mp4` (gleiches Tape ab Tick 180,5, 9 s, 30 Bilder/s, 960 × 540, TV-Kamera, 1×), aufgenommen mit `record3d.mjs --tape`.
+
+### Eckviertelkreise
+
+Die Viertelkreise an den Eckfahnen zeigten nach außen, weil `RingGeometry` nach `rotateX(−90°)` die Breite spiegelt (Ringpunkt (cos a, sin a) → Platz (dx = cos a, dy = −sin a)). Jetzt zeigen alle vier Bögen ins Feld. Abgesichert durch den Test `cornerArcs.test.ts`.
 
 ## Gangart: Sprint ohne Zappeln
 
@@ -208,6 +249,37 @@ python3 scripts/blender/make_faces.py
 | Schrittfrequenz / -länge 3–6 m/s | 3,29/s · 1,38 m | 3,34/s · 1,39 m |
 | Schrittfrequenz / -länge > 6 m/s | 4,39/s · 1,72 m | 4,36/s · 1,73 m |
 | Gleiten des Standfußes < 3 / 3–6 / > 6 m/s | 1,79 / 0,75 / 0,95 m/s | 1,71 / 0,79 / 1,02 m/s |
+
+### Standfuß fixiert (Fuß-IK, `footLock.ts`, Dezember 2026)
+
+Während der Standphase bleibt der aufgesetzte Fuß an seinem Punkt auf dem Rasen stehen. Das gilt auch, wenn Körperweg
+und Laufschleife nicht genau zusammenpassen, etwa bei einem Tempo zwischen zwei Clips, bei einer Mischung aus
+Seitwärts- und Rückwärtslauf oder bei einer Drehung im Lauf.
+- **Was sich bewegt:** Der Körper bleibt auf der Serverposition. Nur Oberschenkel und Unterschenkel werden analytisch
+  gebeugt (Zwei-Gelenk-IK in der Beugeebene der Animation). Der Fuß behält seine Ausrichtung aus der Animation.
+- **Standphase:** Es gilt der tiefere Fuß, wenn sein Knöchel höchstens 3 cm über dem tiefsten Wert der letzten
+  Schritte liegt. Fixiert wird nur die Lage auf dem Rasen (x/z), die Höhe kommt aus der Animation, damit das Abrollen
+  sichtbar bleibt.
+- **Loslassen:**
+  - Beim Abheben wird die Fixierung in 0,1 s ausgeblendet.
+  - Sofort losgelassen wird, wenn der Punkt mehr als 0,4 m entfernt ist oder die Figur mehr als 1,5 m springt
+    (Schnitt).
+- **Nicht aktiv:** bei Aktionen (Pass, Schuss, Grätsche, Torwart), am Ball (Dribbling), unter 0,4 m/s und bei
+  unsichtbaren Figuren.
+- **Abschalten im Prüfstand:** `handle.current.debug.director.footLock = false` bzw. `record3d.mjs --nofootlock`.
+
+**Messung** (`record3d.mjs --gait`, Seed m3d-1, gleiche Szene ohne/mit Fixierung):
+
+| Messung | ohne | mit |
+|---|---|---|
+| Gleiten des Standfußes < 3 / 3–6 / > 6 m/s | 1,59 / 1,01 / 1,17 m/s | 0,99 / 0,73 / 0,79 m/s |
+| Knöchel des fixierten Fußes (Mittel) | 0,88 m/s | 0,02 m/s |
+| Fußspitze des fixierten Fußes (Mittel, Abrollen) | 0,91 m/s | 0,20 m/s |
+| Schrittfrequenz < 3 / 3–6 / > 6 m/s | 2,21 / 3,3 / 4,28 Schritte/s | unverändert |
+| Schrittlänge < 3 / 3–6 / > 6 m/s | 0,83 / 1,4 / 1,71 m | unverändert |
+
+Die Gleit-Messung nimmt je Bild den tieferen Fuß, also auch die Übergänge um das Aufsetzen und Abheben. Deshalb bleibt
+dort ein Rest von 0,7–1 m/s, obwohl der fixierte Knöchel praktisch steht.
 
 ## Tore, Netz, Ball
 
@@ -276,19 +348,174 @@ python3 scripts/blender/make_faces.py
   - Fehlt die Tribüne, übernimmt der Ersatzblock.
 - **Fankultur wie in 2D:** eigene Fahnen und Ultras oder automatisch erzeugte; Gäste mit eigenen Fahnen oder automatischen.
 
-## Einlauf-Schwenk
+## Einstieg ab „Spiel starten“ (`intro.ts`, Dezember 2026)
 
-- Im Einlauf zeigt die Seite wie bisher die 2D-Choreo. Die 3D-Ansicht wird dabei unsichtbar vorgeladen:
-  - Alle Shader werden vorab übersetzt, auch die der Spieler und die Schattenvarianten (ein Zeichendurchgang mit 1 Pixel). Danach wird je Bild eine Textur hochgeladen (Zuschauer, Choreo, Fahnen, Banner).
-  - Beim Umschalten in den Schwenk wird kein Shader mehr übersetzt (Test prüft die Programmzahl). Im Software-Rendering sank der einmalige Bildabstand beim Umschalten von 1,7 s auf ≈ 0,5 s; auf echter GPU nicht gemessen.
-- **Die letzten 5,5 s bis zum Anpfiff:**
-  1. Schrägtotale von der Gegengerade mit der Haupttribüne als Kulisse.
-  2. Hoch über die Heimecke, dann an der Heimtribüne entlang (Fans, Ultras, Fahnen, Choreo).
-  3. Drehung zum Spielfeld und weicher Übergang in die Fernsehkamera.
-- Der Schwenk endet genau mit dem Einlauf und verzögert den Anpfiff nicht. Leere Plätze sind auch hier sichtbar.
-- Die Choreo folgt der Szenenfolge: Endet sie mit Karten oder Blockfahne (alle Vorlagen außer „Finale“), steht diese im Schwenk in der Heimkurve.
-- **„Einlauf überspringen“** beendet den Einlauf sofort, ohne Schwenk.
-- Die Spieler erscheinen erst mit dem Anpfiff. Vorher meldet der Server Platzhalterpositionen.
+Vorher zeigte der Einlauf die 2D-Choreografie und schwenkte nur in den letzten 5,5 s in 3D. Jetzt ist der ganze Einlauf 3D – im eigenen Stadion, mit den eigenen Fans und der gespeicherten Choreo:
+
+1. **Totale** (kurzer Einlauf ≈ 20 % der Zeit, mindestens 3 s; mit Hymne 7 s): Luftbild schräg über dem Stadion, Richtung, Höhe und Abstand je Stadiontyp (`opening`), langsamer Bogen um 7°. In der zweiten Hälfte gleitet die Kamera auf die Choreo und hält sie einige Sekunden ruhig im Bild.
+2. **Tunnel:** Die Mannschaften kommen nebeneinander aus dem Spielertunnel in der Mitte der Haupttribüne (Lage des Tunnels aus dem Stadionbau), Kamera flach am Spielfeldrand mit Blick in den Tunnel, folgt der Spitze. Gehtempo 1,45–1,9 m/s, Ecken der Laufwege abgerundet (kein Richtungssprung), weiches Abbremsen auf den letzten 0,7 m.
+3. **Aufstellung zur Hymne** (nur wenn der Einlauf ≥ 45 s dauert, also mit hochgeladener Hymne): beide Reihen 8 m vor der Seitenlinie, Blick zur Haupttribüne. Kamera im 9-s-Takt: Fahrt an den Gesichtern der Heimreihe entlang, Choreo, Fahrt an der Gästereihe, beide Reihen von der Haupttribüne (harte Schnitte).
+4. **Übergang** (4,5–6,5 s): Weitwinkel von der Haupttribüne, die Spieler gehen auf ihre Anstoßpositionen (höchstens 7,5 m/s, am Ende exakt auf der Serverposition), die Kamera geht in den letzten 2,6 s weich in die Fernsehkamera über. Danach Anstoß.
+
+- **Zeitachse:** Alles ist eine reine Funktion der Einlaufzeit, die der Match-Server vorgibt (`walkoutStartedAt`/`walkoutEndsAt`; 12 s ohne Hymne, sonst Hymnenlänge + 2,5 s, höchstens 6 min). Gleiche Zeit ⇒ gleiches Bild: Im Multiplayer sehen beide Manager und alle Zuschauer dieselbe Phase, wer später kommt, steigt in der laufenden Phase ein. Meldet der Heim-Browser die Hymnenlänge erst nachträglich, verlängert der Server den Einlauf und das Drehbuch wird neu berechnet.
+- **Uhr beim späten Einstieg (`matchClient.ts`):** Der Server schickt die Restzeit des Einlaufs. Verarbeitet ein Gerät die
+  Nachricht verspätet (z. B. während es Stadion und Fans lädt), lag das Ende bisher um diese Wartezeit zu spät, und der
+  Einstieg lief bis zu ≈ 2,6 s hinter dem anderen Manager. Jetzt gilt bei demselben Einlauf die früheste Schätzung;
+  eine neue Dauer (nachgemeldete Hymnenlänge, Tempo) wird übernommen. Unit-Test in `matchClient.test.ts`.
+- **Countdown-Leiste:** „Anpfiff in …“ hat eine feste Breite und gleich breite Ziffern. Vorher wurde die zentrierte Leiste
+  jede Sekunde schmaler oder breiter, und der Knopf „Einlauf & Hymne überspringen“ rutschte mit.
+- **Spieler:** Während des Einstiegs kommen Position, Tempo und Blickrichtung aus dem Drehbuch (`Director.intro`), die Laufanimation aus dem echten Tempo (Gehen, Traben). Reihenfolge nach Rückennummer, Torwart an zweiter Stelle.
+- **Hymne:** Der Klick auf „Spiel starten“ entsperrt den Ton sofort (`stadiumSound.unlock()` im Klick, Browser-Autoplay-Regel). Die Hymne startet an der laufenden Stelle (Versatz = verstrichene Einlaufzeit). Ist der Ton aus („🔇“, `fd-sound`), wird kein Audio-Kontext angelegt und nichts abgespielt.
+- **Laden:** Die 3D-Ansicht lädt Spieler, Stadion-Baukasten und Fans parallel und übersetzt alle Shader vor dem ersten Bild (`compileAsync`). Bis dahin steht der Einstieg auf „laden“; danach springt er an die aktuelle Stelle.
+- **„Einlauf überspringen“** beendet den Einstieg für alle sofort (gemeinsame Abstimmung wie bisher), ohne Übergangsfahrt.
+- **„▦ Simulation“** zeigt während des Einlaufs die 2D-Choreografie wie bisher.
+
+## Stadiontypen (`stadiumTypes.ts`, `stadiumKit.ts`, Blender-Baukasten)
+
+- **20 Typen** in drei Größenklassen: klein ≤ 15.000 (6 Typen), mittel ≤ 40.000 (7), groß darüber (7). Ein Typ legt die Architektur fest: Grundform und Seitenhöhen (wenn der Verein im Editor nichts eingestellt hat), Dachart (Satteldach, Kragdach, Fachwerk, Glas, Membran, Seildach, Bogen), Stützen (Säulen, Kragträger, Pylone mit Seilen), Flutlicht (Masten, Ecktürme, Lampenleiste am Dach), Ecken (offen, Treppentürme, Videowände, geschlossen), Tunnel, Anzeigetafeln, Eingangsgebäude, Fassaden- und Sitzfarben und die Eröffnungskamera.
+- **Zuordnung:** Größenklasse aus der Kapazität, innerhalb der Klasse stabil aus der Vereins-ID (FNV-Hash). Bestehende Spielstände und KI-Vereine brauchen keine Datenänderung. Im Stadioneditor kann der Verein einen Typ wählen (`design.type`, Auswahlfeld „Stadiontyp“); dieser hat Vorrang. Wächst das Stadion in eine andere Klasse, wechselt es wie bei einem Neubau zum Typ derselben Position in der neuen Klasse.
+- **Ränge weiter aus der Kapazität:** Der Baukasten liefert nur das Bauliche drumherum. Sitze und Ränge entstehen wie bisher aus Kapazität und Vereinsdesign (gezeichnete Plätze = Kapazität).
+- **Blender:** `scripts/blender/build_stadium_kit.py` → `apps/web/public/models/stadium_kit.glb` (≈ 200 KB) und `assets/blender/stadium_kit.blend`. Bauteile: Fachwerk, Kragträger, Säule, Pylon, Seil, Bogen, Membran, Flutlichtturm und -kopf, Rohrmast, Lampenleiste, Spielertunnel, Mundloch, Treppenstufe, Treppenturm, Anzeigetafel, Eingangsgebäude, Fassadenfeld. Die Web-Ansicht setzt sie je Typ als Instanzen (wenige Zeichenaufrufe).
+- **Übersicht:** `docs/match3d/stadiontypen.jpg` (alle 20 Typen aus der Eröffnungskamera, beschriftet).
+
+## Zuschauer in 3D (`fans3d.ts`, `fans.glb`)
+
+- **Modelle:** `scripts/blender/build_fans.py` → `fans.glb` (≈ 30 KB). Kopf, Haare, Rumpf, Ober-/Unterarme, Hände, Beine, Schuhe; Grundform sitzend, Formschlüssel „Stand“ für stehend. Vier Detailstufen: LOD0 556 Dreiecke (nah, Einlauf und Seitenfahrten, höchstens 3.000 Fans im Umkreis von 34 m), LOD1 92 (Fernsehkamera), LOD2 52 (Gegenseite), LOD3 26 (Totale). Die Stufe wählt sich je Block aus Abstand und Bildwinkel, mit Hysterese gegen Flackern.
+- **Kleidung und Farben:** Kleidung in Vereinsfarben (Heim, Ultras) bzw. Gästefarben im Gästeblock, dazwischen Alltagsfarben; Hautton und Haare gemischt.
+- **Haltungen:** sitzen, stehen (Ultras und Gäste immer), klatschen, Schal über dem Kopf (Einlauf), Arme hoch und Springen bei Toren der eigenen Seite – je Fan zeitversetzt, im Vertex-Shader (keine Einzelobjekte).
+- **Auslastung:** Ein Fan steht nur auf belegten Plätzen (Auslastung, Gästeblock, Ultras wie bisher); freie Plätze zeigen die Sitzfarbe. Treppen, Mundlöcher und Tunnel bleiben frei.
+- **Volles Großstadion (81.000, Typ 20 „Steilkurve“, ≈ 76.000 3D-Fans, Derby-Choreo):** Fernsehkamera ≈ 770.000 Dreiecke / 99 Draw Calls, Seitenfahrt 1,9–2,1 Mio. / 55–65, Totale 2,4 Mio. (vorher 4,0 Mio.) / 156. Rechenzeit der Zuschauer < 0,6 ms je Bild.
+
+## Choreo in 3D
+
+- Die gespeicherte Choreo (ChoreoV2 aus dem normalen Choreo-Editor) erscheint im richtigen Block: Das **Kartenmosaik halten einzelne Fans** über den Kopf (Karte in den Händen, Farbe je Fan aus dem Choreo-Bild, Wechsel der Bilder je Szene wie in 2D). **Blockfahnen, Schwenkfahnen und Spruchbänder** haben Träger: Fahnen in der Hand eines Fans, Spruchbänder hält die erste Reihe.
+- Die Eröffnungskamera kennt den größten Choreo-Bereich (`crowd.choreoFocus()`) und fährt in der Totale dorthin.
+- **Geprüft mit einer asymmetrischen Choreo** (im normalen Editor gespeichert: Westkurve gestreift mit Schwenkfahnen unten, Karten nur auf der linken Hälfte der Nordtribüne, Spruchband „NUR DER FCT“ im Süden): erscheint in 3D seitenrichtig (nicht gespiegelt), in der Totale lesbar, Karten in Fanhänden. Bild: `docs/match3d/choreo_asymmetrisch.jpg`.
+- Fehlt die Tribüne, übernimmt der Ersatzblock (wie bisher).
+
+## Rasenprofil je Heimverein (`pitchProfile.ts`)
+
+- Der Heimverein bestimmt den Platz: Grünton (6 natürliche Töne), Mähmuster (quer, längs, Schachbrett), Streifenbreite (4,5 / 5,25 / 6 / 7 m) und Kontrast (4 Stufen, ruhig – kein Flimmern beim Schwenk).
+- Ohne eigene Einstellung im Stadioneditor stabil aus der Vereins-ID (unabhängige Bits für Ton, Muster, Breite, Kontrast). Bestehende Spielstände und KI-Vereine brauchen keine Datenänderung; zwei Vereine mit demselben Stadiontyp bekommen in aller Regel verschiedene Plätze. Eigene Rasenfarbe/Mähmuster aus dem Editor haben Vorrang.
+- Bild: `docs/match3d/rasen_3vereine.jpg` (drei Heimvereine aus derselben Kamera).
+
+## Tore (`goal.glb`, Blender)
+
+- `scripts/blender/build_goal.py` → `goal.glb` und `assets/blender/goal.blend`. Maße nach Regel (7,32 × 2,44 m), runde weiße Pfosten und Latte (Ø 12 cm), Netzbügel oben nach hinten, schräg zum Boden und Bodenrahmen, weißes Netz aus Seiten, Dach und Rückwand mit leichtem Durchhang.
+- **Detailstufen:** Rahmen und Bügel je fein (nah) und grob (fern). Die Maschen zeichnet eine Textur mit Mipmaps und anisotroper Filterung (8×) – wenig Flimmern beim Schwenk.
+- **Netzbewegung:** Trifft der Ball das Netz, beult es sich örtlich um den Treffpunkt in Ballrichtung aus (0,18–0,5 m nach Balltempo) und schwingt gedämpft zurück; Pfosten und Bügel bleiben fest. Der Jubel beginnt erst, wenn der Ball im Netz ist (wie bisher).
+
+## Passflug (Engine und 3D, `@fd/shared` `ballPath.ts`)
+
+Befund vorher: Die 3D-Ansicht schob den Zielpunkt eines Passes während des Flugs auf den Kontaktpunkt des Empfängers (der Ball bog nach), die Engine rollte einen liegenden Ball dem Spieler „entgegen“ (Retourkurven), und der Ausgang stand schon beim Abspiel fest – auch wenn der Empfänger den Ball noch gar nicht erreicht hatte.
+
+- **Fußkontakt legt Richtung und Tempo fest:** Danach wird der Ball nur langsamer – flach gleichmäßig verzögert (am Treffpunkt ≈ 55 % des Mitteltempos), hoch gespielt im Bogen mit Landung bei 86 % der Flugzeit, kleinem Aufsetzer und Ausrollen.
+- **Pass in den Lauf:** Der Ball läuft auf seiner Linie zum Treffpunkt; der Empfänger läuft dorthin. Ist er nicht rechtzeitig da, rollt der Ball auf derselben Linie mit demselben Tempo weiter (Nahtstelle ≤ 1,5° Richtungsänderung), bis ihn jemand erreicht. Den Ausgang entscheidet, wer zuerst am Ball ist (Reichweite 1,2 m); eine neue Richtung bekommt der Ball nur durch einen Kontakt.
+- **Abgefangen:** Derselbe Ballweg, nur früher beendet (gleiche Formel für das Teilstück).
+- **3D-Ansicht:** Zeichnet bei Pässen genau den Ballweg des Servers (dieselbe Formel, auch zwischen zwei Serverbildern); der Annehmende macht den letzten Schritt zum Ball (`Director.reachTo`, bis 2,5 m), der Ball wird nicht zum Fuß gezogen. Bis der Annehmende im nächsten Serverbild gemeldet ist, bleibt der Ball an seinem Fuß bzw. liegt.
+- **Gemessen** (20 Pässe, 725 Flugbilder, Prüfstand 1×): 0 Bilder mit Rückwärtsbewegung, 0 Tempozunahmen im Flug, seitliche Abweichung von der Linie Median 0 / 90 % ≤ 6 cm.
+- **Aufnahmen (1×):** Kurzpass, Steilpass mit Weiterrollen, abgefangener Pass, Seitenwechsel (hoch, Bogen und Aufsetzer).
+
+## Update Dezember 2026 (5): Echter Startpfad, Spielfluss, Neustarts, Schiedsrichter, Umgebung
+
+### Startpfad im regulären Spiel (geprüft)
+
+„Spiel starten“ im Spieltag (`Matchday.tsx`) → `/w/:worldId/match/:fixtureId` → `Match.tsx` → `MatchStage` →
+`MatchView3D`. Die 2D-Ansicht (`MatchPitch`) erscheint nur noch, wenn die 3D-Ansicht nicht laden kann (`failed3d`).
+Szene vom Server bis ins Bild: Engine-Tick (0,1 s) → `Presenter` (alle 2 Ticks ein `snapshot()`, Schnitte über
+`takeCut`) → WebSocket → `matchClient.ts` → Zeitleiste (`timeline.ts`, lineare Ballposition innerhalb einer Szene,
+neue Szene bei einem Schnitt) → `Director`/`BallModel` → Bild.
+
+Gefundene Ursachen, warum frühere Änderungen im normalen Spiel nicht zu sehen waren:
+- **Modelle aus dem Browser-Cache:** `/models/*.glb` hatten keine Version. Neue Modelle (Fans, Tore) kamen erst nach
+  dem Leeren des Caches an. Jetzt hängt an jeder Modell-URL der Inhalts-Hash (`modelUrl.ts`, `__MODEL_HASHES__` aus
+  `vite.config.ts`).
+- **2D-Einlauf:** Der 2D-Einlauf mit Hymne erschien, wenn das Laden der 3D-Modelle beim ersten Versuch scheiterte. Jetzt:
+  Laden mit einem zweiten Versuch, Vorladen schon im Spieltag (`preload.ts`), 2D nur noch als Notlösung.
+- **Einlauf-Leiste:** Die breite Leiste lag über der 3D-Ansicht. Jetzt eine kleine Pille unten rechts (Countdown,
+  „⏭ Überspringen“, Ton an/aus, „Einlauf immer überspringen“).
+- **Übergang zum Anstoß:** Der Server schickt während des Einlaufs ein Bild von Tick 0. Darin standen die Spieler noch
+  auf Platzhalterpositionen, und im Übergang liefen sie in die Ecken. Die Engine stellt jetzt schon im Konstruktor die
+  Anstoßaufstellung auf (Ausführender am Mittelpunkt).
+- **Engine läuft auf dem Match-Server:** Änderungen an Pässen, freien Bällen und Neustarts wirken erst nach dem Deploy
+  auf Fly.io.
+
+Aufnahme ab „Spiel starten“ (Prüfstand `harness.html` gegen den echten E2E-Match-Server, frisches Browserprofil =
+kalter Cache, 960 × 600, Software-Rendering): Laden 0,3–3,0 s → Totale mit Umgebung 3,0–4,4 s → Tunnel/Einlauf mit
+Schiedsrichter 4,4–13,6 s (7 → 23 Figuren) → Übergang zur Fernsehkamera 13,6–17,7 s → Anpfiff 17,7 s → erster Pass
+19,7 s. Ab 0,3 s durchgehend 3D, keine 2D-Ansicht; alle Modelle mit Inhalts-Hash frisch geladen (HTTP 200), keine
+Seitenfehler.
+
+### Pässe, freie Bälle, Bewegung ohne Ball (Engine)
+
+- **Pass in den Lauf:** Der Ball wird mit normalem Tempo gespielt und läuft mit Reibung aus. Treffpunkt ist der erste
+  Punkt auf diesem Weg, den der Läufer rechtzeitig erreicht (Laufzeit aus Richtung, Tempo, Antritt und Reaktion).
+  Schafft er das nicht, bevor der Ball liegt oder ins Aus geht, wird kürzer in den Lauf gespielt, nie langsamer.
+  Vorher erreichte der Läufer nur 59 % der gelungenen Steilpässe (der Ball rollte durch), jetzt 94 %.
+- **Fehlpass:** rollt mit Reibung aus, nie schneller als ein scharfer Pass (vorher bis × 1,25 über dem Höchsttempo).
+- **Freier Ball:** Für jeden freien Ball gibt es je Mannschaft einen Zuständigen (frühester erreichbarer Punkt, mit
+  Hysterese), dazu einen zweiten Mann: Im Ballbesitz bietet er sich kurz an, gegen den Ball sichert er torseitig.
+  Gegner des vorgesehenen Empfängers laufen nur hin, wenn sie vor ihm am Ball sind; sonst schließen sie Passwege.
+- **Kontakt entscheidet:** Wer zuerst in Reichweite ist, hat den Ball. Kommt ein Gegner höchstens 1,2 m später an,
+  entscheidet ein Zweikampf nach Spielerwerten. Wer einen Zweikampf verloren hat, darf den Ball nicht im selben Moment
+  zurückholen.
+- **Prüfung freie Bälle** (10 Partien `loose-0…9`): 11.621 Ticks mit freiem Ball, kein Tick ohne Zuständigen. Vorher
+  fiel die Zuständigkeit bei Einwürfen im Scheitel (Ball über Kopfhöhe) bis zu 0,5 s weg.
+- **Balance:** siehe `docs/BALANCING.md`, Update Dezember 2026 (5).
+
+### Neustarts
+
+- **Anstoß** (Spielbeginn, nach Toren, 2. Halbzeit): Ball auf dem Mittelpunkt, beide Mannschaften in ihrer Hälfte,
+  Ausführender am Ball. Er steht bis zur Ausführung und spielt dann per Fußkontakt einen Pass zu einem Mitspieler.
+  Er dribbelt nicht, denn er darf den Ball nicht zweimal spielen.
+- **Abstoß:** Der Torwart legt den Ball an der Torraumlinie ab, geht zurück, läuft an und spielt kurz oder lang.
+  Mitspieler bieten sich an (kurz, Tiefe, breit).
+- **Einwurf:** Markierung am Ausführungsort. Wurf mit beiden Händen über den Kopf, die Flugbahn beginnt an den Händen.
+  Drei Mitspieler bieten sich an (kurz entgegen, Linie entlang in die Tiefe, innen). Kein Zweikampf gegen den Werfer.
+- **Prüfung** (10 Partien `rs-0…9`, Engine): 41 Anstöße, 71 Abstöße, 20 Einwürfe. Der Ausführende bewegt sich mit dem
+  Ball 0 m bis zum Abspiel. Anstöße alle per Fuß, kein Spieler in der gegnerischen Hälfte; Abstöße 34 lang, 26 kurz,
+  11 in die Tiefe; Einwürfe alle aus den Händen. Spieldauer bei 1×: Presenter-Test 300–360 s (327 s Spielzeit plus
+  Halbzeit und Wiederanstöße).
+
+### Schiedsrichter
+
+Eigenes Modell in Schiedsrichterfarben: die erste Farbe aus Schwarz, Gelb, Grün und Rot, die sich von beiden Trikots,
+Hosen und Torwarttrikots deutlich unterscheidet. Er führt beim Einlauf beide Mannschaften aus dem Tunnel und steht zur
+Hymne in der Mitte. Im Spiel läuft er auf der Diagonale mit, mindestens 10 m vom Ball entfernt, gedämpft und höchstens
+7 m/s schnell. Beim Anstoß steht er am Mittelkreis.
+
+### Tornetze
+
+- Das Netz ist vollständig weiß (Seiten, Dach, Rückwand) und aus der Fernsehkamera sichtbar.
+- Ein Treffer beult das Netz örtlich und je nach Balltempo aus, danach schwingt es gedämpft zurück. Maßgeblich ist das
+  Tempo beim Überqueren der Torlinie (im Netz bremst die Darstellung den Ball schon ab; vorher ergab jeder Treffer die
+  Mindeststärke 0,25). Prüfung m3d-1, beide Tore: Schuss ≈ 30 m/s, Stärke 1,0, Ausbeulung ab +100 ms sichtbar.
+- Beim ersten Netzkontakt erklingt ein kurzes Netzgeräusch über den Mixer, also mit Lautstärke und Stummschaltung.
+- Ein Ball, der hinter der Torlinie an den Ausführungsort zurückgelegt wird, fliegt über die Latte und nicht durch
+  das Netz.
+
+### 3D-Fans
+
+- **Prüfung:** seitliche Kamerafahrt an der Choreo-Tribüne (81.000 bzw. 60.000 Plätze, Derby-Choreo):
+  - Karten in Fanhänden;
+  - beim Einlauf Schals über dem Kopf (Heimfans);
+  - Kopf, Rumpf, Arme und Beine erkennbar;
+  - unterschiedliche Größe, Statur, Kleidung, Haut und Haare.
+- **Fehler behoben:** Nach einem Kameraschnitt fehlten bis zu 0,3 s ganze Blöcke, vor allem an der Haupttribüne nach
+  dem Wechsel von der Fernsehkamera auf eine Nahaufnahme.
+  - Ursache: Der Fern-Shader blendet alle Fans im Nah-Radius der letzten Auswahl aus, das Nah-Modell zeigte aber nur die
+    damals sichtbaren.
+  - Lösung: Nach einem Schnitt, einem schnellen Schwenk oder geänderter Tribünen-Sichtbarkeit wird sofort neu gewählt.
+
+### Umgebung außerhalb des Stadions (`surroundings.ts`)
+
+- **Kleines Stadion:** Wiese, Baumgruppen, Zufahrt mit Baumreihe, Parkplatz mit Autos, Häuser mit Satteldach.
+- **Mittel/groß:** Vorplatz mit Wegen, Laternen, große Parkplätze, Ringstraße und Stadtstraße, Skyline mit Fenstern
+  hinter der Gegentribüne.
+- **Gelände:** sanfte Hügel ab ≈ 230 m, Straßen bleiben eben.
+- **Himmel:** Verlauf, Sonnenschein in Sonnenrichtung, leichte Wolken.
+- **Nebel und Licht:** Ferner Dunst in der Horizontfarbe, Wetter wie im Stadion.
+- **Kosten:** alles instanziert, keine Schatten.
 
 ## Engine-Änderung: Abpraller nach Paraden
 
@@ -296,6 +523,63 @@ python3 scripts/blender/make_faces.py
 - **Jetzt:** 12 % der Paraden springen ins Feld (`PARRY_LOOSE = 0.44`). Wer zuerst am Ball ist, entscheidet: Nachschuss oder Klärung.
 - **Balance unverändert:** über 600 Partien (Stärke 80 gegen 80) gleich viele Tore (3,60 je Spiel) und gleiches xG (3,48). Die Ecken sind unverändert. Messung: `node scripts/match-stats.mjs 600`.
 - **Test „Taktik wirkt“:** Weil sich die Zufallsfolge verschiebt, mittelt der Test jetzt über 6 Seeds. Die Schwelle (+4) bleibt unverändert.
+
+## Update Dezember 2026 (7): Hohe Bälle, Annahme, Zweikämpfe, Ecken, Platzverweis
+
+### Hohe Bälle und Flanken (`ball.ts`, `timeline.ts`)
+Messung im Browser: Seed m3d-1, Ticks 200–700, mit TV-Kamera und mit fester Kamera. Die Serverbilder kamen einmal mit Netzschwankung, einmal gebündelt (`stutter.mjs`, 60 fps).
+- **Seitenwechsel** (35 m, Scheitel 7,2 m): flüssig, keine Stocker, Scheitel 7,31 m zur selben Zeit wie in der Engine.
+- **Flanke** (32 m, Scheitel 4,5 m): Sie wurde 1,0 m zu hoch gezeichnet (5,55 m), weil die Endhöhe (Kopfballhöhe 1,9 m) auf den Scheitel aufgeschlagen wurde. Jetzt wird der Scheitel wie in der Engine über dem Rasen gemessen: gezeichnet 4,56 m.
+- **Endhöhe nach tatsächlicher Annahme:**
+  - Kopfball: 1,9 m. Schuss oder Volley: 0,6 m. Annahme mit dem Fuß, Abfangen oder Tackling: 0,45 m.
+  - Wird die Annahme erst im Flug bekannt, blendet `endZ` die Endhöhe über 4 Ticks über.
+  - Vorher blieb der Ball bei einer Fußannahme in 1,6 m hängen und sank erst im nächsten Pass ab.
+- **Kopfballabwehr:** Die Engine startet den Folgeflug jetzt in Kopfhöhe. Vorher fiel der Ball in einem Bild von 1,8 m auf 0,4 m, jetzt sinkt er gleichmäßig um höchstens 0,22 m je Bild.
+- **Renderuhr:** Das Abspieltempo folgt dem Sollwert geglättet (`CLOCK_SMOOTH_MS` 250 ms). Bei mehr als 3 Ticks Rückstand wird sofort aufgeholt. Die mittlere Tempoänderung je Bild sinkt von 0,011 auf 0,005 (TV, Netzschwankung) und von 0,015 auf 0,006 (fest, gebündelt). Sichtbar war das vorher als kleine Knicke in der Flugkurve.
+- **Flache Pässe:** unverändert. Stocker im Bild 19 → 20 bzw. 25 → 26 von je ≈ 860 Bildern, Sprünge 0–1.
+
+### Annahme mit Körperausrichtung (`director.ts`, `openYaw`)
+- **Offene Annahme:** Bei einem Pass (Annahme bis 3,6 m/s) dreht sich der Annehmende um bis zu 1,4 rad zur Laufrichtung danach. Die Laufrichtung kommt aus der Serverposition 6 Ticks später. Hüfte und Blick zeigen so schon beim Kontakt in die Richtung, in die der erste Kontakt geht, und die Annahmebewegung endet 0,3 s nach dem Kontakt.
+- **Geschlossene Annahme**, dem Ball zugewandt, zum Abschirmen oder Ablegen:
+  - wenn ein Gegner näher als 2,5 m hinter dem Annehmenden steht,
+  - oder wenn die Laufrichtung praktisch der Ballrichtung entspricht (< 0,35 rad) oder ihr entgegen läuft (> 2,6 rad).
+
+### Stehende Zweikämpfe statt Grätschen (`director.ts`, `staging.ts`)
+- Die Engine meldet `slide` (Ballgewinn nach zu weit vorgelegtem Ball) und `slide_block` (Blockgrätsche aus > 3 m) eigens.
+- Nur diese beiden werden als Grätsche gezeigt (`Soccer_Tackle`). Jedes andere Tackling ist ein stehender Zweikampf (`Soccer_Tackle_1`).
+- **Fouls:** Der Täter grätscht nur bei Rot oder Karte mit Verletzung, von hinten und bei mehr als 3,5 m/s; sonst steht er. Grätschen je Partie ≈ 3,4 → ≈ 1,3.
+
+### Parade, Ball ins Aus, Ecke aus der TV-Kamera (`MatchView3D.tsx`, Engine `deflectOut`)
+- **Ball ins Aus:** Paraden zur Ecke, abgefälschte Schüsse und Blocks fliegen in der Engine sichtbar über die Grundlinie (1,2 m hinter der Linie, neben den Pfosten oder über die Latte). Erst dann folgt die Ecke.
+- **Pfosten und Latte:** Ein Treffer springt zu 60 % ins Feld und wird ausgespielt. Den Neustart bestimmt der letzte Kontakt.
+- **Kamera:** Die eigene Eckenkamera ist entfernt. Die TV-Kamera bleibt und rahmt Eckfahne und Strafraum gemeinsam (`CORNER_SPAN` 44 m, Mittelpunkt 55 % von der Fahne zum Elfmeterpunkt). Der Schwenk folgt dem Ball und ist an beiden Toren gleich.
+
+### Platzverweis (`director.ts`)
+- **Fehler:** Hatte ein Spieler keine Serverposition mehr (Rot, Gelb-Rot, ausgewechselt), blieb sein Modell eingefroren stehen, samt Schatten und Markierung.
+- **Behebung:** Solche Modelle werden jetzt ausgeblendet. Geplante Bewegungen und laufende Aktionen werden verworfen.
+- **Wiedereinstieg:** Ein neu verbundener Client bekommt keine Position mehr für den Spieler und zeigt ihn deshalb gar nicht erst.
+
+### Abnahme im Browser (dieses Update)
+- **Clips bei 1×** (`record3d.mjs`, TV-Kamera):
+  - hohe Flanke (m3d-1, Tick 628),
+  - Parade mit Ecke am rechten Tor (m3d-5, Tick 748) und am linken Tor (m3d-2, Tick 1900),
+  - Platzverweis (m3d-10, Tick 772),
+  - Annahme in den Lauf (m3d-10, Tick 2578: ZM, 29-m-Diagonale, Drehung um 117°, danach 7 m mit Ball),
+  - Annahme unter Druck (m3d-6, Tick 218: Gegner 1,1 m entfernt, Abschirmen und Ablegen).
+- **Platzverweis im Browser geprüft** (Modelle mit `root.visible`):
+  - ohne Karte 23 von 23 sichtbar (22 Spieler und Schiedsrichter),
+  - ab Tick 785 22 von 23, der Spieler mit Rot ist ausgeblendet und bleibt es über die nächste Unterbrechung,
+  - ein frisch geladener Client (Einstieg nach der Karte) legt ihn gar nicht erst an (22 von 22).
+- **Volllauf „Spiel starten“** (E2E-Match-Server, `full-81k-mp`, zwei Manager, 81.000 ausverkauft, 1280 × 800):
+  - Klick bis Anstoß 18,1 s; Anstoß bis Abpfiff 336,2 s (Halbzeiten 167,9 s und 165,9 s).
+  - Ergebnis 1:2 mit Toren in Tick 399, 970 und 1887.
+  - Gleichlauf: 65 Vergleiche, 0 Ticks Unterschied, gleiche 42 Ereignisse.
+  - Taktik und Wechsel beider Manager angenommen; keine Seitenfehler.
+  - Bildrate Median 3 fps, Bildabstand Median 295 ms, ein Abstand über 500 ms während der Partie. Die längeren Lücken liegen im Einlauf.
+  - Gegenprobe im selben Durchgang (`walkout-full`, 1280 × 720, je 25 s): alter Webstand und neuer Stand gleich, Median 4 fps, 133 bzw. 138 Draw Calls. Die niedrigere Bildrate als im letzten Volllauf (5 fps) liegt am Container, nicht am Update.
+- **E2E:** 47 Tests.
+  - Seed für das frühe Auswärtstor neu gesucht (`goal-seed-13`, Tor nach ≈ 43 s), weil `goal-seed-1` mit der geänderten Engine kein frühes Tor mehr ergibt.
+  - Drei weitere Tests fielen im Gesamtlauf unter Last aus (Fankurve 0:4, zwei Manager in 3D, Stadioneditor) und bestehen einzeln ohne Änderung.
 
 ## Prüfstand (nur Dev-Server)
 
@@ -305,8 +589,13 @@ python3 scripts/blender/make_faces.py
   - Spielzug: Steilpass, Mitnahme im Sprint, Dribbling, Rückpass, Direktschuss, Parade, zweiter Ball, Klärung.
   - `tempo=0.25` zeigt ihn in Zeitlupe.
 - **`?view=match&seed=…&tempo=1&cam=tv`:** Live-Match mit lokaler Engine.
+  - `&cap=81000&att=81000`: Stadion mit Kapazität und Zuschauerzahl; `&d=<Design-JSON>` (z. B. `{"type":20}` für einen Stadiontyp).
+  - `&choreo=<Vorlage>` (classic, derby, …) oder `&choreo=<ChoreoV2-JSON>` (gespeicherte Choreo aus dem Editor).
+  - `&club=<Vereins-ID>`: anderer Heimverein (Rasenprofil, Stadiontyp ohne eigene Wahl).
+  - `&intro=<ms>`: Einstieg wie nach „Spiel starten“, Anpfiff nach <ms>.
+- **Aufnahme Bild für Bild:** `node e2e/record3d.mjs --seed m3d-1 --start 0 --dur 12000 --fps 30 --out <dir> [--video x.mp4] [--intro 17500] [--gait] [--params "cap=81000&att=81000"]` (feste Uhr, unabhängig von der Rechnerleistung; `--gait` misst Schritte und Schlupf).
 
-Bilder: `docs/match3d/wing_tv.jpg` (TV-Kamera), `wing_close.jpg` (Kontakte in Nahaufnahme), `wing_slow.jpg` (Zeitlupe).
+Bilder: `docs/match3d/wing_tv.jpg` (TV-Kamera), `wing_close.jpg` (Kontakte in Nahaufnahme), `wing_slow.jpg` (Zeitlupe), `stadiontypen.jpg` (20 Stadiontypen), `rasen_3vereine.jpg` (Rasenprofile), `choreo_asymmetrisch.jpg` (Editor-Choreo im Editor und in 3D).
 
 ## Tests
 
@@ -341,17 +630,33 @@ Gemessen nur im Container mit Software-Rendering (Chromium + SwiftShader, keine 
 | Draw Calls / Dreiecke (TV-Ansicht) | 90–122 / ≈ 150 000 |
 | Abstand Bild ↔ Server | 1×: ≈ 7,8 Ticks, 2×: ≈ 8,6 Ticks, 4×: ≈ 8,0 Ticks (E2E bei 7–8 fps; gezeigtes Tempo 4×: 45,4 Ticks/s bei 45,4 Ticks/s Server); zwei Manager bei 4×: beide ≈ 5,9 Ticks (4 fps je Client) |
 
+**Volllauf volles Großstadion (Dezember 2026, Skript im Scratchpad, E2E-Partie `full-81k-mp`):** echter E2E-Match-Server,
+zwei Manager. Heim klickt „Spiel starten“ und sieht die ganze Partie in der 3D-Live-Ansicht, Gast steigt 4 s später ein
+(Simulation, damit die Rechenzeit beim 3D-Bild bleibt). Tempo 1×, Live-Taktik und Wechsel auf beiden Seiten.
+
+| Messung | Wert |
+|---|---|
+| Umgebung | Chromium headless, SwiftShader (keine GPU), 4 CPU-Kerne; Fenster 1280 × 800, 3D-Bild 960 × 540, Faktor 1 (Automatik) |
+| Stadion | Typ 20 „Steilkurve“, 81.000 ausverkauft ⇒ 75.990 3D-Fans, Derby-Choreo, Testhymne 15 s, Rasenprofil des Heimvereins |
+| Klick → Anstoß | 18 s (Einlauf 17,5 s). Die 3D-Ansicht stand nach 6,3 s; die Totale (0–3,5 s) wurde deshalb verpasst, Einstieg im Tunnel |
+| Anstoß → Abpfiff | 332 s ≈ 5:32 min (1. Halbzeit 163,8 s, Pause 2,8 s, 2. Halbzeit 165,4 s; 1 Tor) |
+| Bildrate | Median 5 fps (2–7); Bildabstand Median 188 ms, p95 232 ms, p99 480 ms, längster 550 ms; 66 von 1.683 Abständen > 250 ms, 9 > 500 ms, keiner > 1 s |
+| Durchgehend 3D | alle 1.683 Bilder der Partie in 3D, kein Rücksprung der gezeigten Zeit; zur Halbzeit bis zum letzten Bild gespielt, dann harter Schnitt zur Neuaufstellung |
+| Dreiecke / Draw Calls | 0,6–3,3 Mio. / 54–184; Abstand Bild ↔ Server ≈ 8 Ticks |
+| Gleichlauf | 64 Vergleiche alle 5 s: höchstens 2 Ticks Unterschied, gleicher Spielstand, gleiche 53 Ereignisse |
+| Live-Eingriffe | Taktik und Wechsel beider Manager angenommen, bei beiden Clients als Ereignis; Eingewechselte stehen auf dem Platz |
+| Fehler | keine Seitenfehler |
+
 **Auf dem iPad noch zu messen:** Bildrate in TV-Ansicht und Schwenk. Hinweise liefern `__fd.view3d()` im Prüfstand (fps, Draw Calls, Dreiecke, Programme) bzw. die HUD-Zeile in `m3d.html?hud=1`. Mit `prefers-reduced-motion` stehen Zuschauer und Fahnen still.
 
 ## Bekannte Schwächen
 
-- **Gleiten bei langsamen Richtungswechseln:** Unter 3 m/s gleitet der Standfuß im Mittel ≈ 1,7 m/s, bei Drehungen (> 1,5 rad/s) ≈ 2,3 m/s, ohne Drehung ≈ 1,1 m/s. Ursache ist der Wechsel der Clip-Mischung (vorwärts ↔ seitwärts) ohne Fußfixierung. Ein weicher Blickwechsel und eine geringere Drehrate brachten nichts Messbares; nötig wäre Fuß-IK. Bestand schon vor diesem Paket (alte Engine 1,79 m/s).
+- **Gleiten bei langsamen Richtungswechseln:** Mit der Fuß-IK (siehe „Standfuß fixiert“) steht der fixierte Fuß (0,02 m/s statt 0,88 m/s). Rest: Beim Aufsetzen und Abheben sowie während Aktionen und am Ball (dort ist die Fixierung aus) gleitet der Fuß noch sichtbar, unter 3 m/s im Mittel ≈ 1,0 m/s (vorher 1,6 m/s). Bei sehr engen Drehungen im Stand lässt die IK nach 0,4 m los, der Fuß setzt dann neu auf.
 
 - **Sprint bei Topspeed:** Der neue Sprint-Clip läuft ≈ 7 m/s, die Engine erreicht bis 8,6 m/s. Darüber wird der Clip leicht beschleunigt (begrenzt). Das Zappeln ist behoben (siehe „Gangart“).
-- **Ballannahme:** Der Annahmepunkt kann um ≈ 0,5 m vom Fuß abweichen, wenn der Spieler im letzten Moment die Richtung ändert. Der Ball wird dann kurz nachgeführt.
 - **Downloadgröße:** Die Modelle haben ≈ 5 MB (gzip ≈ 2,4 MB). Komprimierung (Meshopt/Draco) ist noch nicht eingesetzt.
 - **Noch nicht genutzte Bewegungen:** Einwurf und Drehung mit Ball. Einwürfe werden als normaler Pass gezeigt.
 - **Bildrate:** Auf echter GPU und auf dem iPad ist sie noch nicht gemessen. Im Container (SwiftShader) regelt die Automatik die Überabtastung auf 1 herunter; die Schärfegewinne durch 1,5×/2× zeigen sich dort nur mit festem Faktor (`?pr=1.5`).
 - **Aufholläufe bei Szenenwechseln:** Versetzt der Server einzelne Spieler um bis zu 12 m (Einwurf, Freistoß), laufen sie in 0,6–2 s hin (Spitze ≈ 9 m/s). Das ist sichtbar schneller als der Rest, aber kein Sprung; weiter Versetzte werden geschnitten.
-- **Annahmebild in den Serverdaten:** Im Bild, in dem ein Flug endet, liegt der Ball schon am Fuß des laufenden Empfängers (bis ≈ 43 m/s scheinbarer Ballweg). Die 3D-Ansicht überbrückt das (`ball.ts`, Übergang ≈ 0,1 s); die Ursache in der Engine ist nicht behoben.
-- **Einlauf:** Vor dem Anpfiff läuft weiterhin die 2D-Choreografie, nur die letzten 5,5 s sind der 3D-Schwenk. Von Anstoß bis Abpfiff ist alles 3D.
+- **Annahme:** Der Ball endet am Treffpunkt; der Annehmende macht den letzten Schritt (bis 2,5 m). Die Körperausrichtung (offen oder abschirmend) wird gewählt, eine eigene Animation „erster Kontakt in den Lauf“ gibt es noch nicht; gezeigt wird die gedrehte Annahmebewegung. Seit dem Dribbelmodell rollt der Ball von dort in den ersten Abschnitt, statt an den Fuß zu springen. Steht der Annehmende, stoppt der Ball an der Annahme abrupt (Tempoverhältnis ≈ 0,1). So wirkt das Abtropfen, eine echte Abfederung ist noch nicht modelliert.
+- **Einstieg bei langsamem Laden:** Lädt die 3D-Ansicht länger als die Totale dauert (kurzer Einlauf ohne Hymne: 3–3,5 s), steigt sie direkt im Tunnel ein. Im Software-Rendering (SwiftShader) wurde die Totale deshalb teils verpasst (Volllauf 81.000: 3D-Bild nach 6,3 s, Einstieg im Tunnel); auf echter GPU nicht gemessen. Mit einer echten Vereinshymne (z. B. 90 s) dauert die Totale 7 s.
