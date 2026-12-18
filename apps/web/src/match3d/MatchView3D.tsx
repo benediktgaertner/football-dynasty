@@ -17,7 +17,7 @@ import { BallModel } from './ball';
 import { Director, REF_ID, REF_KICKOFF } from './director';
 import { buildPlayer } from './playerModel';
 import { fanSetup } from './crowd';
-import { createPostFx, softwareRenderer } from './postfx';
+import { createPostFx } from './postfx';
 import { buildStadium, PL, PW } from './stadium';
 import { LEAD_TICKS, RenderClock, Timeline, type FrameSource } from './timeline';
 import { TvCamera, type TvInput } from './tvCamera';
@@ -166,10 +166,10 @@ export function MatchView3D({ source, teams, homeColor, awayColor, stadium, slow
       for (const mm of Array.isArray(m) ? m : m ? [m] : []) for (const v of Object.values(mm)) if (v instanceof THREE.Texture && v.anisotropy < aniso) { v.anisotropy = aniso; v.needsUpdate = true; }
     });
     sharpen(scene);
-    // Glühen der Flutlichter/LED: ?fx=0 bzw. reine Software-Grafik ⇒ direkt zeichnen (wie bisher); ?fx=1 erzwingt es.
-    // Bei dauerhaft niedriger Bildrate entfällt später nur das Glühen.
+    // Glühen der Flutlichter/LED vorerst nur zum Testen mit ?fx=1 (auf echter Grafikkarte blieb das Bild schwarz);
+    // sonst direkt zeichnen wie bisher. Bei dauerhaft niedriger Bildrate entfällt das Glühen wieder.
     const fxParam = new URLSearchParams(window.location.search).get('fx');
-    const post = createPostFx(renderer, scene, cam, fxParam === '1' || (fxParam !== '0' && !softwareRenderer(renderer)));
+    const post = createPostFx(renderer, scene, cam, fxParam === '1');
     const tl = new Timeline(source);
     const clock = new RenderClock();
     const stats: View3DStats = { fps: 0, tick: 0, players: 0, drawCalls: 0, triangles: 0, lead: LEAD_TICKS, tps: 10, cuts: 0, ballCuts: 0, pixelRatio, dpr };
